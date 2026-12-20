@@ -1749,7 +1749,15 @@ function scoreFishingHours(data: {
     const hourlyWind = Number(data.hourly?.wind_speed_10m?.[i]);
     const wind = Math.max(hourlyWind, Math.min(gust, hourlyWind + 12));
     const tempValue = data.hourly?.temperature_2m?.[i];
-    if (![probability, rainMm, code, gust, hourlyWind, tempValue].every((value) => typeof value === 'number' && Number.isFinite(value))) continue;
+    if (
+      !Number.isFinite(probability) ||
+      !Number.isFinite(rainMm) ||
+      !Number.isFinite(code) ||
+      !Number.isFinite(gust) ||
+      !Number.isFinite(hourlyWind) ||
+      typeof tempValue !== 'number' ||
+      !Number.isFinite(tempValue)
+    ) continue;
     const temp = tempValue;
     let score = 100;
     if (probability >= 70) score -= 40; else if (probability >= 45) score -= 22; else if (probability >= 25) score -= 10;
@@ -1870,9 +1878,16 @@ export async function fetchDetailedRainForecast(
   const data = response.data;
   const current = data.current;
   const hourly = data.hourly;
-  const requiredCurrent = [current?.temperature_2m, current?.relative_humidity_2m, current?.weather_code, current?.is_day,
-    current?.wind_speed_10m, current?.precipitation, current?.surface_pressure];
-  if (!current || requiredCurrent.some((value) => typeof value !== 'number' || !Number.isFinite(value))) {
+  if (
+    !current ||
+    typeof current.temperature_2m !== 'number' || !Number.isFinite(current.temperature_2m) ||
+    typeof current.relative_humidity_2m !== 'number' || !Number.isFinite(current.relative_humidity_2m) ||
+    typeof current.weather_code !== 'number' || !Number.isFinite(current.weather_code) ||
+    typeof current.is_day !== 'number' || !Number.isFinite(current.is_day) ||
+    typeof current.wind_speed_10m !== 'number' || !Number.isFinite(current.wind_speed_10m) ||
+    typeof current.precipitation !== 'number' || !Number.isFinite(current.precipitation) ||
+    typeof current.surface_pressure !== 'number' || !Number.isFinite(current.surface_pressure)
+  ) {
     throw new Error(`Open-Meteo HTTP ${response.status || 200}: JSON thiếu trường thời tiết hiện tại bắt buộc.`);
   }
   const requiredHourly = [hourly?.time, hourly?.temperature_2m, hourly?.wind_speed_10m, hourly?.wind_gusts_10m,

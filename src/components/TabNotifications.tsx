@@ -180,8 +180,8 @@ export const TabNotifications: React.FC<TabNotificationsProps> = ({
       .then((res) => {
         if (Array.isArray(res?.apps) && res.apps.length > 0) {
           const appIdentity = (a: MonitoredApp) => a.appKey || `${a.profileId || 'current'}:${a.packageName}:${a.componentName || a.packageName}`;
-          const prevSelectedMap = new Map(latestAppsRef.current.map((a) => [appIdentity(a), a.selected]));
-          const prevIconMap = new Map(latestAppsRef.current.map((a) => [appIdentity(a), a.iconBase64]));
+          const prevSelectedMap = new Map<string, boolean>(latestAppsRef.current.map((a) => [appIdentity(a), a.selected] as [string, boolean]));
+          const prevIconMap = new Map<string, string | undefined>(latestAppsRef.current.map((a) => [appIdentity(a), a.iconBase64] as [string, string | undefined]));
           const reconciled: MonitoredApp[] = res.apps
             .filter((a) => a.installed !== false)
             .map((a) => ({
@@ -536,11 +536,11 @@ export const TabNotifications: React.FC<TabNotificationsProps> = ({
   const visibleDraftApps = filteredDraftApps.slice(0, visibleAppLimit);
 
   const handleSaveApps = async () => {
-    const cleanedList = draftApps.filter((a) => a.installed);
+    const cleanedList: MonitoredApp[] = draftApps.filter((a) => a.installed);
     onUpdateApps(cleanedList);
-    const selectedApps = cleanedList.filter((a) => a.selected);
-    const selectedPackages = Array.from(new Set(selectedApps.map((a) => a.packageName)));
-    const selectedProfilePackages = Array.from(new Set(selectedApps.map((a) => a.userHandleKey || `${a.profileId || 'current'}:${a.packageName}`)));
+    const selectedApps: MonitoredApp[] = cleanedList.filter((a) => a.selected);
+    const selectedPackages: string[] = Array.from(new Set<string>(selectedApps.map((a) => a.packageName)));
+    const selectedProfilePackages: string[] = Array.from(new Set<string>(selectedApps.map((a) => a.userHandleKey || `${a.profileId || 'current'}:${a.packageName}`)));
     const bridge = getBridge();
     // Close immediately; a slow OEM NotificationListener/bridge response must
     // never leave the picker looking frozen after the user taps Save.

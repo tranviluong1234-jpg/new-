@@ -12,6 +12,10 @@ import {
 
 export interface InstalledAppInfo {
   profileId?: string;
+  profileLabel?: string;
+  appKey?: string;
+  componentName?: string;
+  userHandleKey?: string;
   packageName: string;
   name: string;
   isSystem: boolean;
@@ -19,6 +23,7 @@ export interface InstalledAppInfo {
   selected: boolean;
   category: 'social' | 'bank' | 'system' | 'business' | 'delivery' | 'weather' | 'calendar' | 'alarm';
   iconBase64?: string;
+  fallbackIconBase64?: string;
 }
 
 export interface NativeNotificationEvent {
@@ -217,7 +222,7 @@ export interface ViLuongBridgePlugin {
   isBatteryOptimizationIgnored: () => Promise<{ ignored: boolean }>;
   isMicrophoneGranted: () => Promise<{ granted: boolean }>;
   requestMicrophonePermission: () => Promise<{ granted: boolean }>;
-  setMonitoredPackages: (options: { packages: string[] }) => Promise<{ ok: boolean; count: number }>;
+  setMonitoredPackages: (options: { packages: string[]; profilePackages?: string[] }) => Promise<{ ok: boolean; count: number }>;
   getInstalledApps: () => Promise<{ apps: InstalledAppInfo[]; profileCount?: number; profileScanNote?: string }>;
   requestIgnoreBatteryOptimization: () => Promise<{
     requested: boolean;

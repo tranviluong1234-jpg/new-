@@ -29,7 +29,8 @@ export type VoicePersonaId =
   | 'northern_standard'
   | 'deep_male'
   | 'stephen_chow'
-  | 'kid_cheerful';
+  | 'kid_cheerful'
+  | 'funny_girl_offline';
 
 export interface InventoryItem {
   id: string;
@@ -126,6 +127,10 @@ export interface BankAccountSaved {
 
 export interface MonitoredApp {
   profileId?: string;
+  profileLabel?: string;
+  appKey?: string;
+  componentName?: string;
+  userHandleKey?: string;
   packageName: string;
   name: string;
   category: 'social' | 'bank' | 'system' | 'business' | 'delivery' | 'weather' | 'calendar' | 'alarm';
@@ -133,6 +138,7 @@ export interface MonitoredApp {
   installed: boolean;
   selected: boolean;
   iconBase64?: string;
+  fallbackIconBase64?: string;
 }
 
 export interface NotificationItem {
@@ -204,13 +210,15 @@ export interface VoiceOrderDraft {
 
 export interface ParsedTransferAlert {
   id: string;
-  source: 'bank' | 'zalo';
+  source: 'bank' | 'zalo' | 'messenger';
   senderRaw: string;
   customerName: string;
   phone?: string;
   address?: string;
   amount: number;
   bankName?: string;
+  bankAccountNumber?: string;
+  bankAccountOwner?: string;
   productHint?: string;
   noteContent: string;
   notificationId: string;

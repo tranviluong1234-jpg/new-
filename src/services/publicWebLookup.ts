@@ -128,7 +128,7 @@ export async function fetchPublicText(
   }
 
   if (preferNative) {
-    const nativeRes = await nativeFetchPublicWebUrl(url, timeoutMs, Boolean(options?.bypassCache));
+    const nativeRes = await nativeFetchPublicWebUrl(url, timeoutMs);
     if (nativeRes.ok && nativeRes.body) {
       savePublicLookupCache({ url, body: nativeRes.body, finalUrl: nativeRes.finalUrl || url, savedAt: Date.now() });
       return {
