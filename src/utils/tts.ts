@@ -7,6 +7,7 @@ import {
   getBridge,
   isNativeAndroid,
   nativeGetNotificationTtsConfig,
+  nativeGetNativeTtsVoices,
   nativeSaveBinaryFileToDevice,
   nativeSetJsTtsSpeaking,
   nativeSpeakNativeTts,
@@ -17,6 +18,8 @@ import {
   nativeUpdateFloatingBubbleState,
 } from './capacitorBridge';
 import { audioTaskManager, classifySpeechError } from '../services/audioTaskManager';
+import { getNetworkGuardStatus } from '../services/networkGuard';
+import { splitViYue } from './viYueSegments';
 
 export interface VoicePersonaProfile {
   id: VoicePersonaId;
@@ -705,8 +708,7 @@ export function initNativeTtsStateListener(): void {
             if (
               entry &&
               entry.snippet &&
-              typeof navigator !== 'undefined' &&
-              navigator.onLine &&
+              getNetworkGuardStatus() === 'online' &&
               getGlobalAssistantVolume() > 0
             ) {
               const runIdSnapshot = activeSpeechRunId;
@@ -862,7 +864,7 @@ async function playChunkedOnlineAudioTts(
   if (typeof window === 'undefined') return false;
   const chunks = splitTextIntoSpeechChunks(text, 190);
   if (chunks.length === 0) return false;
-  if (typeof navigator !== 'undefined' && !navigator.onLine) return false;
+  if (getNetworkGuardStatus() === 'offline') return false;
 
   let anyPlayed = false;
   markJsTtsState(true, opts.channel, chunks[0]);
@@ -1153,6 +1155,110 @@ export function normalizeVietnameseTtsText(raw: string): string {
   return text.replace(/\s+/g, ' ').trim();
 }
 
+async function waitForNativeTtsSegment(
+  text: string,
+  languageTag: 'vi-VN' | 'yue-HK',
+  interrupt: boolean,
+  volume: number,
+  persona: string,
+  speechRate: number,
+  customPitch: number,
+  nativeVoiceName: string,
+  ttsEngine: string,
+  timeoutMs = 9000,
+): Promise<boolean> {
+  const bridge = getBridge();
+  if (!bridge?.addListener) return false;
+  const token = `vl_mix_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  let timeoutId: number | null = null;
+  let listener: { remove: () => Promise<void> | void } | null = null;
+  let settled = false;
+  let resolveCompletion: ((ok: boolean) => void) | null = null;
+  const completion = new Promise<boolean>((resolve) => { resolveCompletion = resolve; });
+  const finish = (ok: boolean) => {
+    if (settled) return;
+    settled = true;
+    if (timeoutId !== null && typeof window !== 'undefined') window.clearTimeout(timeoutId);
+    try { void listener?.remove(); } catch { /* ignore */ }
+    resolveCompletion?.(ok);
+  };
+  try {
+    listener = await bridge.addListener('nativeTtsState', (event: {
+      speaking?: boolean; token?: string; failed?: boolean;
+    }) => {
+      if (event?.token === token && !event.speaking) finish(!event.failed);
+    });
+  } catch {
+    return false;
+  }
+  timeoutId = typeof window !== 'undefined'
+    ? window.setTimeout(() => finish(false), Math.max(timeoutMs, Math.min(15000, text.length * 90 + 3500)))
+    : null;
+  const accepted = await nativeSpeakNativeTts(text, interrupt, {
+    volume, persona, speechRate, customPitch, nativeVoiceName, ttsEngine, token, languageTag,
+  });
+  if (!accepted) {
+    finish(false);
+    return false;
+  }
+  return completion;
+}
+
+async function playYueOnlineFallback(text: string, volume: number, rate: number): Promise<boolean> {
+  if (typeof window === 'undefined') return false;
+  const timeoutMs = 7000;
+  if ('speechSynthesis' in window && typeof SpeechSynthesisUtterance !== 'undefined') {
+    const voices = window.speechSynthesis.getVoices();
+    const yueVoice = voices.find((voice) => /^yue(-|_)?hk/i.test(voice.lang) || /cantonese/i.test(voice.name));
+    if (yueVoice) {
+      const ok = await new Promise<boolean>((resolve) => {
+        const utterance = new SpeechSynthesisUtterance(text);
+        utterance.voice = yueVoice;
+        utterance.lang = 'yue-HK';
+        utterance.rate = Math.max(0.7, Math.min(1.4, rate));
+        utterance.volume = Math.max(0, Math.min(1, volume));
+        let done = false;
+        const finish = (value: boolean) => {
+          if (done) return;
+          done = true;
+          window.clearTimeout(timer);
+          resolve(value);
+        };
+        const timer = window.setTimeout(() => {
+          try { window.speechSynthesis.cancel(); } catch { /* ignore */ }
+          finish(false);
+        }, timeoutMs);
+        utterance.onend = () => finish(true);
+        utterance.onerror = () => finish(false);
+        try { window.speechSynthesis.speak(utterance); } catch { finish(false); }
+      });
+      if (ok) return true;
+    }
+  }
+
+  const audio = new Audio();
+  audio.preload = 'none';
+  audio.volume = Math.max(0, Math.min(1, volume));
+  const url = `https://translate.google.com/translate_tts?ie=UTF-8&tl=yue&client=tw-ob&q=${encodeURIComponent(text)}`;
+  return new Promise<boolean>((resolve) => {
+    let done = false;
+    const finish = (ok: boolean) => {
+      if (done) return;
+      done = true;
+      window.clearTimeout(timer);
+      audio.onended = null;
+      audio.onerror = null;
+      try { audio.pause(); } catch { /* ignore */ }
+      resolve(ok);
+    };
+    const timer = window.setTimeout(() => finish(false), timeoutMs);
+    audio.onended = () => finish(true);
+    audio.onerror = () => finish(false);
+    audio.src = url;
+    void audio.play().catch(() => finish(false));
+  });
+}
+
 export function speakVietnamese(
   text: string,
   options?: {
@@ -1235,6 +1341,107 @@ export function speakVietnamese(
   const alertProtectedActive = audioTaskManager.isAlertSpeaking() && !isAlert;
   const shouldInterrupt = !alertProtectedActive && options?.interrupt !== false;
   const canUseUnifiedNativeTts = isNativeAndroid() && Boolean(getBridge()?.speakNativeTts);
+  const mixedSegments = splitViYue(cleanText);
+  const hasCantoneseSegment = mixedSegments.some((segment) => segment.lang === 'yue-HK');
+  if (hasCantoneseSegment && mixedSegments.length > 0 && canUseUnifiedNativeTts) {
+    initNativeTtsStateListener();
+    clearJsWebSpeechAndCallbacksOnly();
+    const token = `vl_mixed_${Date.now()}_${++nativeTokenCounter}`;
+    const watchdogMs = Math.max(45000, cleanText.length * 260 + 25000);
+    const watchdogId = typeof window !== 'undefined' ? window.setTimeout(() => {
+      const entry = nativeSpeechCallbacks.get(token);
+      if (entry) {
+        nativeSpeechCallbacks.delete(token);
+        syncAlertTtsState();
+        updateRuntimeState({ isSpeaking: false });
+        setGlobalSelfAudioState({ isSpeakingOutput: false });
+        entry.onEnd?.();
+      }
+    }, watchdogMs) : null;
+    nativeSpeechCallbacks.set(token, {
+      channel, snippet: cleanText, isAlert,
+      onStart: options?.onStart, onEnd: options?.onEnd,
+      started: false, watchdogId,
+    });
+    syncAlertTtsState();
+    void (async () => {
+      const voiceCatalog = await nativeGetNativeTtsVoices();
+      const yueVoices = voiceCatalog?.voices?.filter((voice) =>
+        voice.isCantonese || /^yue(-|_)?hk/i.test(voice.locale)
+      ) || [];
+      const offlineYueAvailable = yueVoices.some((voice) => !voice.networkRequired);
+      const networkYueAvailable = yueVoices.some((voice) => voice.networkRequired);
+      let first = true;
+      let anySegmentSpoken = false;
+      const markOuterStarted = (snippet: string) => {
+        const entry = nativeSpeechCallbacks.get(token);
+        if (entry && !entry.started) {
+          entry.started = true;
+          entry.onStart?.();
+        }
+        updateRuntimeState({ isSpeaking: true });
+        setGlobalSelfAudioState({ isSpeakingOutput: true });
+      };
+      for (const segment of mixedSegments) {
+        if (segment.lang === 'yue-HK' && !offlineYueAvailable) {
+          markOuterStarted(segment.text);
+          let onlineOk = false;
+          if (networkYueAvailable) {
+            onlineOk = await waitForNativeTtsSegment(
+              segment.text, 'yue-HK', first ? shouldInterrupt : false, volumePct, profile.id,
+              userRate, requestedCustomPitch, targetVoiceName, targetEngine, 6500
+            );
+          }
+          if (!onlineOk && networkYueAvailable) {
+            await nativeStopAssistantSpeechOnly();
+          }
+          if (!onlineOk) {
+            markJsTtsState(true, channel, segment.text);
+            onlineOk = await playYueOnlineFallback(segment.text, volume, effectiveRate);
+            markJsTtsState(false, channel, segment.text);
+          }
+          if (onlineOk) {
+            anySegmentSpoken = true;
+          } else {
+            const localOk = await waitForNativeTtsSegment(
+              segment.text, 'vi-VN', first ? shouldInterrupt : false, volumePct, profile.id,
+              userRate, requestedCustomPitch, targetVoiceName, targetEngine
+            );
+            anySegmentSpoken = anySegmentSpoken || localOk;
+          }
+        } else {
+          markOuterStarted(segment.text);
+          const nativeOk = await waitForNativeTtsSegment(
+            segment.text, segment.lang, first, volumePct, profile.id,
+            userRate, requestedCustomPitch, targetVoiceName, targetEngine
+          );
+          anySegmentSpoken = anySegmentSpoken || nativeOk;
+        }
+        first = false;
+        await new Promise((resolve) => window.setTimeout(resolve, 75));
+      }
+      const entry = nativeSpeechCallbacks.get(token);
+      if (entry) {
+        nativeSpeechCallbacks.delete(token);
+        if (entry.watchdogId !== null && typeof window !== 'undefined') window.clearTimeout(entry.watchdogId);
+        syncAlertTtsState();
+        updateRuntimeState({ isSpeaking: false, lastError: anySegmentSpoken ? undefined : 'Không phát được một số đoạn giọng nói.' });
+        setGlobalSelfAudioState({ isSpeakingOutput: false });
+        entry.onEnd?.();
+      }
+    })().catch(() => {
+      const entry = nativeSpeechCallbacks.get(token);
+      if (entry) {
+        nativeSpeechCallbacks.delete(token);
+        if (entry.watchdogId !== null && typeof window !== 'undefined') window.clearTimeout(entry.watchdogId);
+        syncAlertTtsState();
+        updateRuntimeState({ isSpeaking: false, lastError: 'Lỗi hàng đợi đọc Việt–Quảng Đông.' });
+        setGlobalSelfAudioState({ isSpeakingOutput: false });
+        entry.onEnd?.();
+      }
+    });
+    return;
+  }
   if (shouldInterrupt) {
     if (canUseUnifiedNativeTts) {
       // Clear JS audio/callbacks synchronously; native AudioCoordinator handles atomic channel interruption

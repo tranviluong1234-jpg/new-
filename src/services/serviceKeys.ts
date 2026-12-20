@@ -36,6 +36,39 @@ function normalizeKeys(raw?: Partial<ServiceApiKeys> | null): ServiceApiKeys {
   };
 }
 
+
+function mergeNonEmptyServiceKeys(primary: ServiceApiKeys, fallback: ServiceApiKeys): ServiceApiKeys {
+  return {
+    gemini: primary.gemini || fallback.gemini,
+    openWeather: primary.openWeather || fallback.openWeather,
+    youtube: primary.youtube || fallback.youtube,
+    googleMaps: primary.googleMaps || fallback.googleMaps,
+  };
+}
+
+function syncPrimaryGeminiKey(key: string): void {
+  const cleanKey = key.trim();
+  const manager = loadApiKeyManagerConfig();
+  const existingGemini = manager.slots.find((slot) => slot.provider === 'gemini');
+  if (!cleanKey) {
+    // Explicit user save may clear a key; empty values from hydration never reach this path.
+    if (existingGemini && existingGemini.apiKey) {
+      upsertApiKeySlot({ ...existingGemini, apiKey: '', status: 'disabled', enabled: false });
+    }
+    return;
+  }
+  if (existingGemini) {
+    if (existingGemini.apiKey.trim() !== cleanKey || !existingGemini.enabled) {
+      upsertApiKeySlot({ ...existingGemini, apiKey: cleanKey, enabled: true, status: 'active' });
+    }
+    return;
+  }
+  if (manager.slots.length < 7) {
+    const slot = createEmptyApiKeySlot('gemini', manager.slots);
+    upsertApiKeySlot({ ...slot, apiKey: cleanKey, priority: 1, enabled: true });
+  }
+}
+
 export function loadServiceApiKeys(): ServiceApiKeys {
   try {
     const raw = localStorage.getItem(SERVICE_KEYS_STORAGE_KEY);
@@ -57,28 +90,24 @@ export async function initServiceApiKeys(): Promise<ServiceApiKeys> {
   try {
     const res = await Preferences.get({ key: SERVICE_KEYS_STORAGE_KEY });
     if (res?.value) {
-      const merged = normalizeKeys({ ...JSON.parse(res.value), ...local });
-      localStorage.setItem(SERVICE_KEYS_STORAGE_KEY, JSON.stringify(merged));
-      if (merged.gemini.trim().length > 5) {
-        const mgr = loadApiKeyManagerConfig();
-        if (!mgr.slots.some((s) => s.provider === 'gemini' && s.apiKey.trim().length > 5)) {
-          const slot = createEmptyApiKeySlot('gemini', mgr.slots);
-          upsertApiKeySlot({ ...slot, apiKey: merged.gemini.trim(), priority: 1, enabled: true });
-        }
+      const preferenceKeys = normalizeKeys(JSON.parse(res.value) as Partial<ServiceApiKeys>);
+      // localStorage is the current UI cache; use Preferences only for fields that are blank locally.
+      const merged = mergeNonEmptyServiceKeys(local, preferenceKeys);
+      const serialized = JSON.stringify(merged);
+      try { localStorage.setItem(SERVICE_KEYS_STORAGE_KEY, serialized); } catch { /* Preferences remains usable */ }
+      // Heal stale/blank Preferences fields after preserving the non-empty value.
+      if (merged.gemini || merged.openWeather || merged.youtube || merged.googleMaps) {
+        try { await Preferences.set({ key: SERVICE_KEYS_STORAGE_KEY, value: serialized }); } catch { /* local copy remains authoritative */ }
       }
-      listeners.forEach((cb) => cb(merged));
+      syncPrimaryGeminiKey(merged.gemini);
+      listeners.forEach((cb) => { try { cb(merged); } catch { /* isolate service-key subscribers */ } });
       if (WidgetBridge?.syncWeatherWidgetApiKey && merged.openWeather) {
-        try { await WidgetBridge.syncWeatherWidgetApiKey({ apiKey: merged.openWeather }); } catch { /* keep last cached widget weather */ }
+        try { await WidgetBridge.syncWeatherWidgetApiKey({ apiKey: merged.openWeather }); } catch { /* keep last valid widget key */ }
       }
       return merged;
     }
-    if (local.gemini.trim().length > 5) {
-      const mgr = loadApiKeyManagerConfig();
-      if (!mgr.slots.some((s) => s.provider === 'gemini' && s.apiKey.trim().length > 5)) {
-        const slot = createEmptyApiKeySlot('gemini', mgr.slots);
-        upsertApiKeySlot({ ...slot, apiKey: local.gemini.trim(), priority: 1, enabled: true });
-      }
-    }
+    syncPrimaryGeminiKey(local.gemini);
+
     if (local.gemini || local.openWeather || local.youtube || local.googleMaps) {
       await Preferences.set({
         key: SERVICE_KEYS_STORAGE_KEY,
@@ -94,6 +123,8 @@ export async function initServiceApiKeys(): Promise<ServiceApiKeys> {
 export async function saveServiceApiKeys(
   patch: Partial<ServiceApiKeys>
 ): Promise<ServiceApiKeys> {
+  // Hydrate first so a one-field edit cannot replace keys still present only in Preferences.
+  if (!hydrated) await initServiceApiKeys();
   const current = loadServiceApiKeys();
   const next = normalizeKeys({ ...current, ...patch });
   const serialized = JSON.stringify(next);
@@ -117,27 +148,8 @@ export async function saveServiceApiKeys(
     try { await WidgetBridge.syncWeatherWidgetApiKey({ apiKey: next.openWeather }); } catch { /* widget keeps its last valid offline cache */ }
   }
 
-  // Keep Gemini primary key synced into 7-slot API Key Manager automatically
-  if (typeof patch.gemini === 'string' && patch.gemini.trim().length > 5) {
-    const mgr = loadApiKeyManagerConfig();
-    const existingGemini = mgr.slots.find((s) => s.provider === 'gemini');
-    if (existingGemini) {
-      upsertApiKeySlot({
-        ...existingGemini,
-        apiKey: patch.gemini.trim(),
-        enabled: true,
-        status: 'active',
-      });
-    } else if (mgr.slots.length < 7) {
-      const slot = createEmptyApiKeySlot('gemini', mgr.slots);
-      upsertApiKeySlot({
-        ...slot,
-        apiKey: patch.gemini.trim(),
-        priority: 1,
-        enabled: true,
-      });
-    }
-  }
+  // An explicit settings edit may update/clear the mirrored Gemini slot.
+  if (typeof patch.gemini === 'string') syncPrimaryGeminiKey(patch.gemini);
 
   listeners.forEach((cb) => {
     try {

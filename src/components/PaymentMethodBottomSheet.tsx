@@ -168,6 +168,9 @@ export const PaymentMethodBottomSheet: React.FC<PaymentMethodBottomSheetProps> =
       .then((list) => {
         if (active && list.length > 0) setBanks(list);
       })
+      .catch(() => {
+        if (active) setBanks(VIETNAMESE_BANKS);
+      })
       .finally(() => {
         if (active) setBanksLoading(false);
       });

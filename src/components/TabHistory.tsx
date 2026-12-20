@@ -384,10 +384,17 @@ export const TabHistory: React.FC<TabHistoryProps> = ({
                         className="btn-glass-secondary min-h-[38px] px-3 text-xs font-bold flex items-center gap-1.5 shrink-0 cursor-pointer"
                       >
                         <Volume2 className="w-4 h-4 text-sky-600 dark:text-sky-300" />
-                        <span>Nghe câu hỏi</span>
+                        <span>{sug.kind === 'deposit_received' ? 'Đọc tóm tắt' : 'Nghe câu hỏi'}</span>
                       </button>
                     </div>
 
+                    {sug.kind === 'deposit_received' && (
+                      <div className="flex flex-wrap gap-2 text-[11px] font-extrabold">
+                        <span className="rounded-full bg-amber-100/80 px-2.5 py-1 text-amber-800 dark:bg-amber-900/30 dark:text-amber-200">Nháp tiền cọc · Chờ xác nhận</span>
+                        {sug.requiresCustomerMatch && <span className="rounded-full bg-orange-100/80 px-2.5 py-1 text-orange-800 dark:bg-orange-900/30 dark:text-orange-200">Cần ghép khách</span>}
+                        {sug.requiresProductMatch && <span className="rounded-full bg-orange-100/80 px-2.5 py-1 text-orange-800 dark:bg-orange-900/30 dark:text-orange-200">Cần ghép máy</span>}
+                      </div>
+                    )}
                     <p className="text-xs leading-relaxed bg-white/35 dark:bg-slate-900/35 rounded-xl p-2.5 border border-white/40">
                       “{sug.speechPrompt}”
                     </p>
@@ -438,7 +445,7 @@ export const TabHistory: React.FC<TabHistoryProps> = ({
                         className="btn-glass-3d min-h-[42px] px-3.5 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
                       >
                         <ShoppingBag className="w-4 h-4" />
-                        <span>Tạo đơn hàng ngay</span>
+                        <span>{sug.kind === 'deposit_received' ? 'Ghép thông tin & mở nháp đơn' : 'Tạo đơn hàng ngay'}</span>
                       </button>
 
                       <button
@@ -687,7 +694,7 @@ export const TabHistory: React.FC<TabHistoryProps> = ({
                 }}
                 className="btn-glass-3d min-h-[40px] px-3.5 text-xs font-extrabold cursor-pointer"
               >
-                Tạo đơn hàng ngay
+                {viewingSuggestion.kind === 'deposit_received' ? 'Ghép thông tin & mở nháp đơn' : 'Tạo đơn hàng ngay'}
               </button>
             </div>
           </div>

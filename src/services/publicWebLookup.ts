@@ -1,6 +1,7 @@
 import { AssistantPlaceCard, LotteryResultPayload } from '../types/app';
 import { getApiBaseUrl, resolveApiUrl } from '../utils/aiDiagnostics';
 import { isNativeAndroid, nativeFetchPublicWebUrl } from '../utils/capacitorBridge';
+import { getNetworkGuardStatus } from './networkGuard';
 import { formatVND } from '../utils/format';
 import {
   MediaExternalOption,
@@ -123,7 +124,7 @@ export async function fetchPublicText(
   const timeoutMs = options?.timeoutMs ?? DEFAULT_LOOKUP_TIMEOUT_MS;
   const preferNative = options?.preferNativeOnAndroid !== false && isNativeAndroid();
   const cached = options?.bypassCache ? null : readPublicLookupCache(url, options?.cacheTtlMs ?? PUBLIC_LOOKUP_CACHE_TTL_MS);
-  if (!options?.bypassCache && typeof navigator !== 'undefined' && !navigator.onLine && cached) {
+  if (!options?.bypassCache && getNetworkGuardStatus() === 'offline' && cached) {
     return { ok: true, status: 200, body: cached.body, finalUrl: cached.finalUrl || url, fromCache: true, cachedAt: cached.savedAt };
   }
 

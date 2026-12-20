@@ -8,6 +8,7 @@ import {
   stripVietnameseForThermal,
 } from '../utils/bluetoothPrinter';
 import { registerBackModalHandler } from '../utils/backNavigation';
+import { withActionTimeout } from '../utils/asyncActionGuard';
 import {
   isNativeAndroid,
   nativePrintOverWifi,
@@ -28,6 +29,9 @@ type SupportedFileKind = 'pdf' | 'image' | 'text';
 type FilePaperSize = 'A4' | 'A5' | '58mm' | '80mm';
 
 const MAX_FILE_BYTES = 25 * 1024 * 1024; // 25 MB
+
+const withFilePrintTimeout = <T,>(promise: Promise<T>, timeoutMs = 12_000, label = 'Thao tác tệp'): Promise<T> =>
+  withActionTimeout(promise, timeoutMs, label);
 
 export const FilePrintModal: React.FC<FilePrintModalProps> = ({
   isOpen,
@@ -127,10 +131,10 @@ export const FilePrintModal: React.FC<FilePrintModalProps> = ({
 
     try {
       if (isPdf) {
-        const buf = await file.arrayBuffer();
+        const buf = await withFilePrintTimeout(file.arrayBuffer(), 12_000, 'Đọc PDF');
         const bytes = new Uint8Array(buf);
         const loadingTask = pdfjsLib.getDocument({ data: bytes });
-        const doc = await loadingTask.promise;
+        const doc = await withFilePrintTimeout(loadingTask.promise, 12_000, 'Phân tích PDF');
         pdfDocRef.current = doc;
         setPdfNumPages(doc.numPages);
         setFileKind('pdf');
@@ -229,13 +233,13 @@ export const FilePrintModal: React.FC<FilePrintModalProps> = ({
           htmlContent = `<!doctype html><html><body style="margin:12px;">${copyBlocks}</body></html>`;
         }
 
-        const res = await nativePrintWithAndroidPrintManager({
+        const res = await withFilePrintTimeout(nativePrintWithAndroidPrintManager({
           title: fileName || 'ViLuong_File_Print',
           html: htmlContent || undefined,
           imageBase64: base64Image || undefined,
           paperSize,
           orientation,
-        });
+        }), 12_000, 'Mở trình in Android');
         if (res.started) {
           setStatusMsg(`Đã mở hộp thoại In hệ thống Android (${paperSize}, ${copies} bản).`);
           onSpeakAction?.('Đã gửi tệp sang trình in hệ thống Android');
@@ -301,6 +305,8 @@ export const FilePrintModal: React.FC<FilePrintModalProps> = ({
           }, 1500);
         }
       }, 250);
+    } catch (error) {
+      setErrorMsg(error instanceof Error ? error.message : 'Không thể mở trình in hệ thống.');
     } finally {
       setPrinting(false);
     }
@@ -320,18 +326,20 @@ export const FilePrintModal: React.FC<FilePrintModalProps> = ({
     setStatusMsg('');
     try {
       const cleanTxt = stripVietnameseForThermal(rawTextContent);
-      const res = await nativePrintOverWifi({
+      const res = await withFilePrintTimeout(nativePrintOverWifi({
         ip: activeWifi.ip,
         port: activeWifi.port || 9100,
         text: cleanTxt,
         copies,
-      });
+      }), 10_000, 'In qua Wi-Fi');
       if (res.printed) {
         setStatusMsg(`Đã in thành công qua Wi-Fi (${activeWifi.ip}:${activeWifi.port})`);
         onSpeakAction?.('Đã in tệp qua máy in Wi-Fi');
       } else {
         setErrorMsg(res.error || 'In qua máy in Wi-Fi chưa thành công.');
       }
+    } catch (error) {
+      setErrorMsg(error instanceof Error ? error.message : 'In qua Wi-Fi thất bại.');
     } finally {
       setPrinting(false);
     }

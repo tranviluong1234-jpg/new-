@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Order, ThemeId } from '../types/app';
 import { Icon3D } from './Icon3D';
+import { registerBackModalHandler } from '../utils/backNavigation';
 
 export interface OrderBubbleAnchor {
   order: Order;
@@ -130,6 +131,11 @@ export const OrderActionBubble: React.FC<OrderActionBubbleProps> = ({
   useEffect(() => {
     setConfirmDelete(false);
   }, [anchor?.order.id]);
+
+  useEffect(() => {
+    if (!anchor) return;
+    return registerBackModalHandler('order-action-bubble', () => { onClose(); return true; });
+  }, [anchor, onClose]);
 
   useEffect(() => {
     if (!anchor) return;

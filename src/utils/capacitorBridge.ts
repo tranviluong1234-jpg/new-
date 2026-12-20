@@ -16,6 +16,8 @@ export interface InstalledAppInfo {
   appKey?: string;
   componentName?: string;
   userHandleKey?: string;
+  notificationTag?: string;
+  lastSeenAt?: number;
   packageName: string;
   name: string;
   isSystem: boolean;
@@ -31,6 +33,8 @@ export interface NativeNotificationEvent {
   notifId?: number;
   postTime?: number;
   packageName: string;
+  profileId?: string;
+  notificationTag?: string;
   appName: string;
   sender: string;
   message: string;
@@ -195,7 +199,18 @@ export interface NativeContactUpsertResult {
   rawContactId?: number;
 }
 
+export interface NativeNetworkConnectivitySnapshot {
+  hasActiveNetwork: boolean;
+  hasInternetCapability: boolean;
+  validated: boolean;
+  captivePortal: boolean;
+  wifi: boolean;
+  cellular: boolean;
+  error?: string;
+}
+
 export interface ViLuongBridgePlugin {
+  getNetworkConnectivity?: () => Promise<NativeNetworkConnectivitySnapshot>;
   syncWeatherWidgetApiKey?: (options: { apiKey: string }) => Promise<{ ok: boolean }>;
   getWeatherWidgetStyle?: () => Promise<{ ok: boolean; style?: number }>;
   setWeatherWidgetStyle?: (options: { style: number }) => Promise<{ ok: boolean; style?: number; widgetCount?: number }>;
@@ -464,7 +479,7 @@ export interface ViLuongBridgePlugin {
     fileName: string;
     base64: string;
     mimeType?: string;
-  }) => Promise<{ saved: boolean; path?: string; error?: string }>;
+  }) => Promise<{ saved: boolean; path?: string; bytes?: number; cancelled?: boolean; error?: string }>;
   downloadDirectMediaUrl: (options: { url: string; fileName: string }) => Promise<{ started: boolean; downloadId?: number; fileName?: string; error?: string }>;
   openAppNotificationDetails: () => Promise<{ opened: boolean }>;
   isGpsEnabled: () => Promise<{ enabled: boolean }>;
@@ -544,6 +559,7 @@ export interface ViLuongBridgePlugin {
       quality: number;
       networkRequired: boolean;
       isVietnamese: boolean;
+      isCantonese?: boolean;
     }>;
   }>;
   setNativeTtsVoiceConfig: (options: {
@@ -567,7 +583,32 @@ export interface ViLuongBridgePlugin {
       message: string;
       logLine: string;
       timestamp: number;
+      depositDetected?: boolean;
+      depositAmount?: number;
+      depositDedupKey?: string;
+      profileId?: number;
+      notificationTag?: string;
     }>;
+  }>;
+  getNotificationIntakeDiagnostics?: () => Promise<{
+    notificationAccessGranted: boolean;
+    listenerConnected: boolean;
+    readerEnabled: boolean;
+    permissionStatus: string;
+    postNotificationsPermissionGranted?: boolean;
+    systemNotificationsEnabled?: boolean;
+    depositChannelEnabled?: boolean;
+    systemNotificationStatus?: string;
+    listenerStatus: string;
+    lastServiceStateAgeMs?: number;
+    lastRawAt: number;
+    lastRawPackage: string;
+    lastParserAt: number;
+    lastParserPackage: string;
+    lastParserOutcome: string;
+    lastDepositAmount: number;
+    rawNotifications: Array<Record<string, unknown>>;
+    [key: string]: unknown;
   }>;
   speakNativeTts: (options: {
     text: string;
@@ -579,6 +620,7 @@ export interface ViLuongBridgePlugin {
     nativeVoiceName?: string;
     ttsEngine?: string;
     token?: string;
+    languageTag?: string;
   }) => Promise<{ spoken: boolean }>;
   stopNativeSpeech: () => Promise<{ stopped: boolean }>;
   stopNotificationSpeechOnly: () => Promise<{ stopped: boolean }>;
@@ -1679,6 +1721,15 @@ export async function nativeGetRecentNativeNotifications() {
   }
 }
 
+export async function nativeGetNotificationIntakeDiagnostics() {
+  if (!ViLuongBridge?.getNotificationIntakeDiagnostics) return null;
+  try {
+    return await ViLuongBridge.getNotificationIntakeDiagnostics();
+  } catch {
+    return null;
+  }
+}
+
 export async function nativeSpeakNativeTts(
   text: string,
   interrupt = true,
@@ -1690,6 +1741,7 @@ export async function nativeSpeakNativeTts(
     nativeVoiceName?: string;
     ttsEngine?: string;
     token?: string;
+    languageTag?: string;
   }
 ): Promise<boolean> {
   if (!ViLuongBridge?.speakNativeTts) return false;
@@ -1704,6 +1756,7 @@ export async function nativeSpeakNativeTts(
       nativeVoiceName: options?.nativeVoiceName,
       ttsEngine: options?.ttsEngine,
       token: options?.token,
+      languageTag: options?.languageTag || 'vi-VN',
     });
     return Boolean(res?.spoken);
   } catch {
@@ -2368,6 +2421,7 @@ export async function nativeSaveBinaryFileToDevice(options: {
   } catch (err) {
     return {
       saved: false,
+      cancelled: false,
       error: err instanceof Error ? err.message : 'Không thể lưu file vào máy.',
     };
   }

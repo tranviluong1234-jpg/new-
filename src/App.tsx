@@ -1,6 +1,6 @@
 import { App as CapacitorApp } from '@capacitor/app';
+import { classifyTabSwipeAxis, shouldCommitTabSwipe } from './utils/tabSwipeGesture';
 import { Geolocation } from '@capacitor/geolocation';
-import { Network } from '@capacitor/network';
 import { SplashScreen } from '@capacitor/splash-screen';
 import React, { useEffect, useRef, useState } from 'react';
 import { BellRing, CalendarPlus, Eye, ShoppingBag, Volume2, X } from 'lucide-react';
@@ -40,6 +40,7 @@ import { audioTaskManager } from './services/audioTaskManager';
 import { handleNativeMediaSessionAction } from './services/mediaPlayerStore';
 import { recordErrorHistory, showFloatingToast } from './services/toastBus';
 import { hasOpenBackModal } from './utils/backNavigation';
+import { withActionTimeout } from './utils/asyncActionGuard';
 import { formatVND, normalizeVNPhone, normalizeVietnameseAddress, normalizeVietnamesePersonName } from './utils/format';
 import {
   getSafeLockScreenAnswer,
@@ -69,6 +70,8 @@ import {
   nativeGetCurrentGps,
   nativeGetPocketDetectionState,
   nativeGetRecentNativeNotifications,
+  nativeGetNotificationIntakeDiagnostics,
+  nativeSpeakNativeTts,
   nativeReplayLastNotificationTenTimes,
   nativeSetAssistantSwitchConfig,
   nativeSetBackgroundAssistantEnabled,
@@ -135,13 +138,14 @@ import {
   probeOnlineAiConnectivity,
 } from './services/apiKeyManager';
 import { initServiceApiKeys } from './services/serviceKeys';
+import { detectDepositNotification } from './services/depositNotificationParser';
+import { getNetworkGuardStatus, startNetworkGuard } from './services/networkGuard';
 import {
   loadGpsPermissionPreference,
   loadShopLocationProfile,
 } from './services/shopLocationService';
 import {
   analyzeNotificationForProactivePrompt,
-  isDepositWorkflowHistoryItem,
   isWorkAssistantHistorySourceItem,
   isWithinProactiveQuietHours,
   loadProactiveSuggestions,
@@ -434,9 +438,7 @@ export default function App() {
   const [learnedHabits, setLearnedHabits] = useState<LearnedHabits>(() =>
     computeAndSaveHabits(orders, customers)
   );
-  const [networkStatus, setNetworkStatus] = useState<'online' | 'offline'>(() =>
-    typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'online'
-  );
+  const [networkStatus, setNetworkStatus] = useState<'online' | 'offline'>(() => getNetworkGuardStatus());
   const [pendingSyncOrders, setPendingSyncOrders] = useState<string[]>(() =>
     loadStorage('vl_pending_sync_orders', [])
   );
@@ -543,9 +545,7 @@ export default function App() {
   const warrantyCheckedTodayRef = useRef(false);
   const habitDeliveryCheckedRef = useRef(false);
   const autoBackupRunningRef = useRef(false);
-  const prevNetworkRef = useRef<'online' | 'offline'>(
-    typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'online'
-  );
+  const prevNetworkRef = useRef<'online' | 'offline'>(getNetworkGuardStatus());
   const pendingSyncRef = useRef<string[]>(pendingSyncOrders);
   const calendarRemindersRef = useRef<CalendarReminderRecord[]>(calendarReminders);
   const lastSpokenErrorAtRef = useRef<number>(0);
@@ -560,6 +560,7 @@ export default function App() {
   const bottomNavRef = useRef<HTMLElement>(null);
   const [bottomBarHeight, setBottomBarHeight] = useState(86);
   const [keyboardOffset, setKeyboardOffset] = useState(0);
+  const [keyboardOverlayOffset, setKeyboardOverlayOffset] = useState(0);
   const [webNavHidden, setWebNavHidden] = useState(false);
   const webNavIdleTimerRef = useRef<number | null>(null);
   const [exitToastVisible, setExitToastVisible] = useState(false);
@@ -608,8 +609,11 @@ export default function App() {
     startX: number;
     startY: number;
     lastX: number;
+    startAt: number;
+    lastAt: number;
+    peakVelocity: number;
     target: HTMLElement | null;
-  }>({ active: false, handled: false, locked: 'none', startX: 0, startY: 0, lastX: 0, target: null });
+  }>({ active: false, handled: false, locked: 'none', startX: 0, startY: 0, lastX: 0, startAt: 0, lastAt: 0, peakVelocity: 0, target: null });
 
   const swipeRafRef = useRef<number | null>(null);
   const pendingSwipeDxRef = useRef(0);
@@ -617,13 +621,17 @@ export default function App() {
     const currIdx = tabs.findIndex((t) => t.id === activeTabRef.current);
     const atStartEdge = currIdx <= 0 && dx > 0;
     const atEndEdge = currIdx >= tabs.length - 1 && dx < 0;
-    const damp = atStartEdge || atEndEdge ? 0.14 : 0.34;
-    const clamped = Math.max(-38, Math.min(38, dx * damp));
+    const damp = atStartEdge || atEndEdge ? 0.18 : 1;
+    const viewportWidth = Math.max(1, window.innerWidth);
+    const clamped = Math.max(-viewportWidth * 0.92, Math.min(viewportWidth * 0.92, dx * damp));
     const main = mainScrollRef.current;
     if (main) main.style.transform = `translate3d(${clamped}px, 0, 0)`;
   };
 
-  const TAB_SWIPE_THRESHOLD_PX = 64;
+  const TAB_SWIPE_THRESHOLD_RATIO = 0.22;
+  const TAB_SWIPE_VELOCITY_PX_PER_MS = 0.35;
+  const TAB_SWIPE_AXIS_SLOPE = 1.25;
+  const TAB_SWIPE_AXIS_DEADZONE_PX = 10;
   const SYSTEM_EDGE_GUARD_PX = 24;
 
   const [assistantVolumeHydrated, setAssistantVolumeHydrated] = useState(false);
@@ -670,17 +678,35 @@ export default function App() {
     return false;
   };
 
+  const hasDedicatedHorizontalScroller = (startEl: HTMLElement | null): boolean => {
+    let el: HTMLElement | null = startEl;
+    while (el && el !== mainScrollRef.current && el !== document.body) {
+      if (el.matches(
+        '[data-no-tab-swipe="true"], .carousel, [data-carousel], [role="scrollbar"], [data-horizontal-scroll="true"]'
+      )) return true;
+      const style = window.getComputedStyle(el);
+      if (
+        (style.overflowX === 'auto' || style.overflowX === 'scroll') &&
+        el.scrollWidth > el.clientWidth + 4
+      ) return true;
+      el = el.parentElement;
+    }
+    return false;
+  };
+
   const resetSwipeGesture = () => {
     swipeTouchRef.current.active = false;
     swipeTouchRef.current.locked = 'none';
     swipeTouchRef.current.target = null;
+    document.documentElement.classList.remove('vl-tab-swipe-active');
     if (swipeRafRef.current !== null) {
       window.cancelAnimationFrame(swipeRafRef.current);
       swipeRafRef.current = null;
     }
     const main = mainScrollRef.current;
     if (main) {
-      main.style.transition = 'transform 150ms cubic-bezier(0.2, 0.75, 0.25, 1)';
+      main.classList.remove('is-tab-dragging');
+      main.style.transition = 'transform 240ms cubic-bezier(0.22, 1, 0.36, 1)';
       main.style.transform = 'translate3d(0, 0, 0)';
       window.setTimeout(() => {
         if (!swipeTouchRef.current.active && mainScrollRef.current === main) {
@@ -688,11 +714,11 @@ export default function App() {
           main.style.transform = '';
           main.style.willChange = '';
         }
-      }, 170);
+      }, 260);
     }
   };
 
-  const handleMainTouchStart = (e: React.TouchEvent<HTMLElement>) => {
+  const handleMainTouchStart = (e: TouchEvent) => {
     if (e.touches.length !== 1 || isScreenLocked || hasOpenBackModal()) {
       resetSwipeGesture();
       return;
@@ -729,8 +755,9 @@ export default function App() {
     if (
       !target ||
       target.closest(
-        'input, textarea, select, [type="range"], [role="slider"], [role="dialog"], [aria-modal="true"], canvas, iframe, video, audio, .leaflet-container, [data-no-tab-swipe="true"], [contenteditable="true"]'
-      )
+        'input, textarea, select, button, [type="range"], [role="slider"], [role="scrollbar"], [role="dialog"], [aria-modal="true"], canvas, iframe, video, audio, .leaflet-container, .carousel, [data-carousel], [data-no-tab-swipe="true"], [data-horizontal-scroll="true"], [contenteditable="true"]'
+      ) ||
+      hasDedicatedHorizontalScroller(target)
     ) {
       resetSwipeGesture();
       return;
@@ -742,37 +769,50 @@ export default function App() {
       startX: touch.clientX,
       startY: touch.clientY,
       lastX: touch.clientX,
+      startAt: e.timeStamp || performance.now(),
+      lastAt: e.timeStamp || performance.now(),
+      peakVelocity: 0,
       target,
     };
   };
 
-  const handleMainTouchMove = (e: React.TouchEvent<HTMLElement>) => {
+  const handleMainTouchMove = (e: TouchEvent) => {
     const s = swipeTouchRef.current;
     if (!s.active || s.handled || e.touches.length !== 1) return;
     const touch = e.touches[0];
     const dx = touch.clientX - s.startX;
     const dy = touch.clientY - s.startY;
     if (s.locked === 'none') {
-      if (Math.abs(dx) < 12 && Math.abs(dy) < 12) return;
-      if (Math.abs(dx) > Math.abs(dy) * 1.25) {
+      const axis = classifyTabSwipeAxis(dx, dy);
+      if (axis === 'none') return;
+      if (axis === 'x') {
         if (canHorizontalAncestorScroll(s.target, dx)) {
           resetSwipeGesture();
           return;
         }
         s.locked = 'x';
+        document.documentElement.classList.add('vl-tab-swipe-active');
         const main = mainScrollRef.current;
         if (main) {
+          main.classList.add('is-tab-dragging');
           main.style.transition = 'none';
           main.style.willChange = 'transform';
         }
-      } else {
+      } else if (axis === 'y') {
         s.locked = 'y';
         s.active = false;
+        return;
+      } else {
         return;
       }
     }
     if (s.locked !== 'x') return;
+    if (e.cancelable) e.preventDefault();
+    const moveAt = e.timeStamp || performance.now();
+    const segmentVelocity = Math.abs(touch.clientX - s.lastX) / Math.max(1, moveAt - s.lastAt);
+    s.peakVelocity = Math.max(s.peakVelocity, segmentVelocity);
     s.lastX = touch.clientX;
+    s.lastAt = moveAt;
     pendingSwipeDxRef.current = dx;
     // Coalesce high-frequency touch events to one compositor update per display frame.
     // This avoids redundant style writes when the panel reports more events than the
@@ -787,22 +827,29 @@ export default function App() {
     }
   };
 
-  const handleMainTouchEnd = () => {
+  const handleMainTouchEnd = (e: TouchEvent) => {
     const s = swipeTouchRef.current;
     const wasActive = s.active;
     const wasLockedX = s.locked === 'x';
     const alreadyHandled = s.handled;
-    const dx = s.lastX - s.startX;
+    const endTouch = e.changedTouches?.[0];
+    const finalX = endTouch ? endTouch.clientX : s.lastX;
+    const dx = finalX - s.startX;
+    const endAt = e.timeStamp || performance.now();
+    const finalSegmentVelocity = Math.abs(finalX - s.lastX) / Math.max(1, endAt - s.lastAt);
+    const velocity = Math.max(s.peakVelocity, finalSegmentVelocity);
     s.active = false;
     s.locked = 'none';
     s.target = null;
+    document.documentElement.classList.remove('vl-tab-swipe-active');
     if (swipeRafRef.current !== null) {
       window.cancelAnimationFrame(swipeRafRef.current);
       swipeRafRef.current = null;
     }
     const main = mainScrollRef.current;
     if (main) {
-      main.style.transition = 'transform 150ms cubic-bezier(0.2, 0.75, 0.25, 1)';
+      main.classList.remove('is-tab-dragging');
+      main.style.transition = 'transform 240ms cubic-bezier(0.22, 1, 0.36, 1)';
       main.style.transform = 'translate3d(0, 0, 0)';
       window.setTimeout(() => {
         if (!swipeTouchRef.current.active && mainScrollRef.current === main) {
@@ -810,11 +857,11 @@ export default function App() {
           main.style.transform = '';
           main.style.willChange = '';
         }
-      }, 170);
+      }, 260);
     }
 
     if (!wasActive || !wasLockedX || alreadyHandled) return;
-    if (Math.abs(dx) < TAB_SWIPE_THRESHOLD_PX) return;
+    if (!shouldCommitTabSwipe(dx, velocity, window.innerWidth)) return;
     const currIdx = tabs.findIndex((t) => t.id === activeTabRef.current);
     if (currIdx < 0) return;
     const nextIdx = dx < 0 ? Math.min(tabs.length - 1, currIdx + 1) : Math.max(0, currIdx - 1);
@@ -824,6 +871,39 @@ export default function App() {
     handleSelectTab(tabs[nextIdx].id);
     window.setTimeout(() => setTabSlideDir(null), 240);
   };
+
+  const swipeHandlersRef = useRef({
+    start: handleMainTouchStart,
+    move: handleMainTouchMove,
+    end: handleMainTouchEnd,
+    cancel: resetSwipeGesture,
+  });
+  swipeHandlersRef.current = {
+    start: handleMainTouchStart,
+    move: handleMainTouchMove,
+    end: handleMainTouchEnd,
+    cancel: resetSwipeGesture,
+  };
+
+  useEffect(() => {
+    const main = mainScrollRef.current;
+    if (!main) return;
+    const onStart = (event: TouchEvent) => swipeHandlersRef.current.start(event);
+    const onMove = (event: TouchEvent) => swipeHandlersRef.current.move(event);
+    const onEnd = (event: TouchEvent) => swipeHandlersRef.current.end(event);
+    const onCancel = () => swipeHandlersRef.current.cancel();
+    main.addEventListener('touchstart', onStart, { passive: true });
+    main.addEventListener('touchmove', onMove, { passive: false });
+    main.addEventListener('touchend', onEnd, { passive: true });
+    main.addEventListener('touchcancel', onCancel, { passive: true });
+    return () => {
+      main.removeEventListener('touchstart', onStart);
+      main.removeEventListener('touchmove', onMove);
+      main.removeEventListener('touchend', onEnd);
+      main.removeEventListener('touchcancel', onCancel);
+      document.documentElement.classList.remove('vl-tab-swipe-active');
+    };
+  }, []);
 
   const handleWebContentScroll = () => {
     if (activeTabRef.current !== 'web') return;
@@ -882,6 +962,7 @@ export default function App() {
       } catch {
         // Ignore history push error
       }
+      activeTabRef.current = tabId;
       setActiveTab(tabId);
     }
     if (mainScrollRef.current) {
@@ -917,7 +998,12 @@ export default function App() {
   }, [orders, customers, inventory, classification.customerGroups, classification.inventoryTypes]);
   useEffect(() => saveStorageSafe('vl_settings', settings), [settings]);
   useEffect(() => saveStorageSafe('vl_saved_bank', savedBank), [savedBank]);
-  useEffect(() => saveStorageSafe('vl_monitored_apps', apps), [apps]);
+  // Native app icons are disk-cached by Android and rehydrated by getInstalledApps.
+  // Do not copy data-URLs into localStorage/Drive snapshots on every state update.
+  useEffect(() => {
+    const persistedApps = apps.map(({ iconBase64, fallbackIconBase64, ...app }) => app);
+    saveStorageSafe('vl_monitored_apps', persistedApps);
+  }, [apps]);
   useEffect(() => saveStorageSafe('vl_notifications', notifications), [notifications]);
   useEffect(
     () =>
@@ -1127,16 +1213,26 @@ export default function App() {
               .then((installedRes) => {
                 if (installedRes?.apps && installedRes.apps.length > 0) {
                   setApps((prevApps) => {
-                    const prevSel = new Map(prevApps.map((a) => [a.packageName, a.selected]));
+                    const appIdentity = (app: MonitoredApp) => app.appKey
+                      || `${app.profileId || 'current'}:${app.packageName}:${app.componentName || app.packageName}`;
+                    const previousSelection = new Map(prevApps.map((app) => [appIdentity(app), app.selected]));
                     return installedRes.apps
-                      .filter((a) => a.installed !== false)
-                      .map((a) => ({
-                        ...a,
-                        installed: true,
-                        selected: prevSel.has(a.packageName)
-                          ? Boolean(prevSel.get(a.packageName))
-                          : Boolean(a.selected),
-                      }));
+                      .filter((app) => app.installed !== false)
+                      .map((app) => {
+                        const normalized = {
+                          ...app,
+                          profileId: String(app.profileId || 'current'),
+                          packageName: app.packageName,
+                        };
+                        const key = appIdentity(normalized);
+                        return {
+                          ...normalized,
+                          installed: true,
+                          selected: previousSelection.has(key)
+                            ? Boolean(previousSelection.get(key))
+                            : Boolean(app.selected),
+                        };
+                      });
                   });
                 }
               })
@@ -1175,15 +1271,25 @@ export default function App() {
       }
       if (tabHistoryRef.current.length > 0) {
         const prevTab = tabHistoryRef.current.pop()!;
+        activeTabRef.current = prevTab;
         setActiveTab(prevTab);
         return;
       }
       if (activeTabRef.current !== 'overview') {
+        activeTabRef.current = 'overview';
         setActiveTab('overview');
       }
     };
 
+    const handleEscapeKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' && event.key !== 'BrowserBack') return;
+      if (!tryHandleTopModalBack()) return;
+      event.preventDefault();
+      event.stopPropagation();
+    };
+
     window.addEventListener('popstate', handlePopState);
+    window.addEventListener('keydown', handleEscapeKey, true);
 
     void CapacitorApp.addListener('backButton', ({ canGoBack }) => {
       if (tryHandleTopModalBack()) {
@@ -1277,6 +1383,7 @@ export default function App() {
     return () => {
       isCancelled = true;
       window.removeEventListener('popstate', handlePopState);
+      window.removeEventListener('keydown', handleEscapeKey, true);
       if (exitToastTimerRef.current) {
         window.clearTimeout(exitToastTimerRef.current);
         exitToastTimerRef.current = null;
@@ -1302,7 +1409,12 @@ export default function App() {
     }
 
     const vv = window.visualViewport;
+    // Android adjustResize can shrink the layout viewport and the visual viewport
+    // together, making innerHeight - visualViewport.height equal zero while the
+    // IME is visibly open. Keep the non-keyboard screen/layout gap as a baseline.
+    let baselineScreenGap = Math.max(0, window.screen.height - window.innerHeight);
     let scrollTimer: number | null = null;
+    let focusSyncTimer: number | null = null;
     const scrollFocusedFieldIntoView = () => {
       const el = document.activeElement as HTMLElement | null;
       if (!el) return;
@@ -1329,33 +1441,66 @@ export default function App() {
       }, 140);
     };
 
+    const hasEditableFocus = () => {
+      const el = document.activeElement as HTMLElement | null;
+      if (!el) return false;
+      return el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable;
+    };
+
     const syncKeyboardOffset = () => {
-      if (!vv) {
+      if (!hasEditableFocus()) {
         setKeyboardOffset(0);
+        setKeyboardOverlayOffset(0);
         return;
       }
-      const gap = Math.max(0, Math.round(window.innerHeight - (vv.height + vv.offsetTop)));
-      const nextOffset = gap > 40 ? gap : 0;
-      setKeyboardOffset(nextOffset);
-      if (nextOffset > 100) {
-        scrollFocusedFieldIntoView();
-      }
+      const visualGap = vv
+        ? Math.max(0, window.innerHeight - (vv.height + vv.offsetTop))
+        : 0;
+      const currentScreenGap = Math.max(0, window.screen.height - window.innerHeight);
+      const resizedLayoutGap = Math.max(0, currentScreenGap - baselineScreenGap);
+      const nextOffset = Math.round(Math.max(visualGap, resizedLayoutGap));
+      setKeyboardOffset(nextOffset > 60 ? nextOffset : 0);
+      // Only add an IME-sized spacer when the keyboard overlays the WebView.
+      // With adjustResize, Android has already shortened the layout viewport.
+      setKeyboardOverlayOffset(visualGap > resizedLayoutGap + 40 ? Math.round(visualGap) : 0);
+      if (nextOffset > 100) scrollFocusedFieldIntoView();
     };
+
     const handleFocusIn = () => {
       scrollFocusedFieldIntoView();
+      if (focusSyncTimer !== null) window.clearTimeout(focusSyncTimer);
+      // Android/EMUI may deliver the resize after focusin; sample through the IME animation.
+      focusSyncTimer = window.setTimeout(syncKeyboardOffset, 80);
+      window.requestAnimationFrame(syncKeyboardOffset);
     };
+    const handleFocusOut = () => {
+      if (focusSyncTimer !== null) window.clearTimeout(focusSyncTimer);
+      focusSyncTimer = window.setTimeout(syncKeyboardOffset, 180);
+    };
+    const handleWindowResize = () => {
+      syncBarHeight();
+      // Re-baseline only when the keyboard is not attached to an editable field
+      // (for example, device rotation), otherwise preserve the original gap.
+      if (!hasEditableFocus()) baselineScreenGap = Math.max(0, window.screen.height - window.innerHeight);
+      syncKeyboardOffset();
+    };
+
     vv?.addEventListener('resize', syncKeyboardOffset);
     vv?.addEventListener('scroll', syncKeyboardOffset);
-    window.addEventListener('resize', syncBarHeight);
+    window.addEventListener('resize', handleWindowResize);
     document.addEventListener('focusin', handleFocusIn, true);
+    document.addEventListener('focusout', handleFocusOut, true);
+    syncKeyboardOffset();
 
     return () => {
       ro?.disconnect();
       if (scrollTimer !== null) window.clearTimeout(scrollTimer);
+      if (focusSyncTimer !== null) window.clearTimeout(focusSyncTimer);
       vv?.removeEventListener('resize', syncKeyboardOffset);
       vv?.removeEventListener('scroll', syncKeyboardOffset);
-      window.removeEventListener('resize', syncBarHeight);
+      window.removeEventListener('resize', handleWindowResize);
       document.removeEventListener('focusin', handleFocusIn, true);
+      document.removeEventListener('focusout', handleFocusOut, true);
     };
   }, []);
 
@@ -1694,48 +1839,85 @@ export default function App() {
     void nativeGetRecentNativeNotifications().then((recent) => {
       if (!recent || recent.length === 0) return;
       setNotificationLogs((prev) => {
-        const seenIds = new Set(prev.map((p) => p.id));
-        const additions: NotificationLogEntry[] = recent
-          .filter((r) => r.logLine && !seenIds.has(r.uniqueKey))
+        const nativeRows: NotificationLogEntry[] = recent
+          .filter((r) => r.logLine)
           .map((r) => ({
             id: r.uniqueKey || `log-${r.timestamp}`,
             appName: r.appName,
             content: `${r.sender}: ${r.message}`,
             time: new Date(r.timestamp).toLocaleTimeString('vi-VN', {
-              hour: '2-digit',
-              minute: '2-digit',
-              second: '2-digit',
+              hour: '2-digit', minute: '2-digit', second: '2-digit',
             }),
             logLine: r.logLine,
             timestampMs: Number(r.timestamp || Date.now()),
             packageName: String(r.packageName || ''),
+            profileId: r.profileId != null ? String(r.profileId) : undefined,
+            notificationTag: String(r.notificationTag || ''),
             sender: String(r.sender || ''),
             message: String(r.message || ''),
+            depositDetected: Boolean(r.depositDetected),
+            depositAmount: Number(r.depositAmount || 0) || undefined,
+            depositDedupKey: String(r.depositDedupKey || '') || undefined,
           }));
-        return [...additions, ...prev].slice(0, 60);
+        const nativeById = new Map(nativeRows.map((row) => [row.id, row]));
+        const mergedExisting = prev.map((old) => {
+          const native = nativeById.get(old.id);
+          if (!native) return old;
+          return {
+            ...old,
+            packageName: old.packageName || native.packageName,
+            profileId: old.profileId ?? native.profileId,
+            notificationTag: old.notificationTag ?? native.notificationTag,
+            sender: old.sender || native.sender,
+            message: old.message || native.message,
+            timestampMs: old.timestampMs || native.timestampMs,
+            depositDetected: old.depositDetected || native.depositDetected,
+            depositAmount: old.depositAmount || native.depositAmount,
+            depositDedupKey: old.depositDedupKey || native.depositDedupKey,
+          };
+        });
+        const seen = new Set(mergedExisting.map((row) => row.id));
+        const additions = nativeRows.filter((row) => !seen.has(row.id));
+        additions.sort((a, b) => Number(Boolean(b.depositDetected)) - Number(Boolean(a.depositDetected)) ||
+          Number(b.timestampMs || 0) - Number(a.timestampMs || 0));
+        return [...additions, ...mergedExisting].slice(0, 160);
       });
     });
+
+    void nativeGetNotificationIntakeDiagnostics().then((diagnostics) => {
+      if (!diagnostics) return;
+      console.info('[NOTIFICATION_INTAKE_DIAGNOSTICS]', {
+        permissionStatus: diagnostics.permissionStatus,
+        listenerStatus: diagnostics.listenerStatus,
+        lastRawAt: diagnostics.lastRawAt,
+        lastRawPackage: diagnostics.lastRawPackage,
+        lastParserAt: diagnostics.lastParserAt,
+        lastParserOutcome: diagnostics.lastParserOutcome,
+        rawNotificationCount: Array.isArray(diagnostics.rawNotifications)
+          ? diagnostics.rawNotifications.length : 0,
+      });
+    }).catch(() => {});
 
     bridge
       .addListener('lockScreenWake', (payload) => {
         const locked = Boolean(payload?.isLocked || payload?.locked);
         setIsScreenLocked(locked);
         const s = settingsRef.current;
+        const isWidgetVoiceRequest = payload?.trigger === 'widget_mic';
         const wakeSwitchOn = Boolean(s.backgroundAssistantEverywhere ?? s.wakeWordEnabled);
         const allowWakeNow =
           s.assistantEnabled &&
-          wakeSwitchOn &&
+          (isWidgetVoiceRequest || wakeSwitchOn) &&
           !micPausedRef.current &&
           !pocketPausedRef.current &&
           (!locked || s.lockScreenAssistantEnabled !== false);
         if (payload?.wakeWordDetected && allowWakeNow) {
           if (!locked) handleSelectTab('assistant');
 
-          // On Android, AiForegroundService/AudioCoordinator already owns the
-          // wake session and FloatingBubbleService owns its single native orb.
-          // Do not forward the same wake event to the WebView recognizer: doing
-          // so starts a second SpeechRecognizer and a second quick-listen panel.
-          if (isNativeAndroid() && (locked || nativeBubbleOverlayActiveRef.current)) {
+          // Passive native wake is already owned by the native audio service.
+          // A direct widget tap is a deliberate user request and must reach the
+          // quick-listen controller even when the native floating orb is visible.
+          if (!isWidgetVoiceRequest && isNativeAndroid() && (locked || nativeBubbleOverlayActiveRef.current)) {
             return;
           }
 
@@ -1874,6 +2056,8 @@ export default function App() {
     bridge
       .addListener('nativeNotification', (payload) => {
         const packageName = String(payload?.packageName || '').trim();
+        const profileId = payload?.profileId != null ? String(payload.profileId) : undefined;
+        const notificationTag = String(payload?.notificationTag || '').trim();
         const appName = String(payload?.appName || packageName || 'Thông báo').trim();
         const sender = String(payload?.sender || 'Thông báo mới').trim();
         const message = String(payload?.message || '').trim();
@@ -1882,7 +2066,7 @@ export default function App() {
         const now = Date.now();
         const postTime = Number(payload?.postTime || now);
         const notifId = String(payload?.notifId ?? 0);
-        const uniqueSig = `${packageName}|${notifId}|${sender}|${message}`;
+        const uniqueSig = `${profileId || 'current'}|${packageName}|${notificationTag}|${notifId}|${sender}|${message}`;
 
         // Evict entries older than 3 seconds so repeated messages are always re-read
         for (const [k, ts] of recentSigMap.entries()) {
@@ -1896,11 +2080,16 @@ export default function App() {
           {
             id: String(payload?.uniqueKey || `notif-${packageName}-${notifId}-${postTime}`),
             packageName,
+            profileId,
+            notificationTag,
             appName,
             sender,
             message,
             timestamp: new Date(postTime > 0 ? postTime : now).toISOString(),
             readAloud: true,
+            depositDetected: Boolean(payload?.depositDetected),
+            depositAmount: Number(payload?.depositAmount || 0) || undefined,
+            depositDedupKey: String(payload?.depositDedupKey || '') || undefined,
           },
           {
             skipJsTts: Boolean(payload?.spokenByNative),
@@ -2168,81 +2357,56 @@ export default function App() {
     }
   };
 
-  // Network Monitor using @capacitor/network ONLY after appReady (never emit false 'wifi_weak')
+  // Keep the NetworkGuard subscription stable across unrelated assistant-setting changes.
+  // Otherwise a volume/voice preference edit could restart the 6s offline debounce.
+  const networkGuardStatusHandlerRef = useRef<
+    (nextState: 'online' | 'offline', previousState: 'online' | 'offline') => void
+  >(() => {});
+  networkGuardStatusHandlerRef.current = (nextState, previousState) => {
+    prevNetworkRef.current = nextState;
+    setNetworkStatus(nextState);
+
+    if (nextState === 'offline') {
+      void probeOnlineAiConnectivity({ forceLiveTest: false });
+      reportAppError('wifi_offline');
+    } else if (nextState === 'online' && previousState === 'offline') {
+      void probeOnlineAiConnectivity({ forceLiveTest: true, resetCooldown: true });
+      if (settingsRef.current.calendarWarrantySync) {
+        void flushPendingCalendarReminders();
+      }
+      const queuedCount = pendingSyncRef.current.length;
+      if (queuedCount > 0) {
+        setPendingSyncOrders([]);
+        setSettings((s) => ({ ...s, lastSyncedAt: new Date().toISOString() }));
+        if (getGoogleAccessToken()) {
+          void runSmartBackup({ uploadToDrive: true, triggerFileDownload: false }).catch(() => {});
+        }
+        const msg = `Có mạng lại rồi anh, em đã chuyển lại Online và đồng bộ xong ${queuedCount} đơn`;
+        speakUrgent(msg);
+        showFloatingToast({
+          severity: 'success',
+          title: 'Đã có mạng — Đồng bộ hoàn tất',
+          message: msg,
+        });
+      } else {
+        const msg = 'Đã kết nối lại Internet — Chế độ Online sẵn sàng.';
+        showFloatingToast({
+          severity: 'success',
+          title: 'Đã có mạng trở lại',
+          message: msg,
+        });
+      }
+    }
+  };
+
+  // NetworkGuard is the only writer of the app-wide offline state and offline banner.
+  // API/provider errors are reported locally and never call reportAppError('wifi_offline').
   useEffect(() => {
     if (!appReady) return;
-    let mounted = true;
-    let netHandle: { remove: () => Promise<void> } | null = null;
-
-    const applyConnectedState = (connected: boolean) => {
-      if (!mounted) return;
-      const nextState: 'online' | 'offline' = connected ? 'online' : 'offline';
-      const prev = prevNetworkRef.current;
-      if (nextState === prev) return;
-      prevNetworkRef.current = nextState;
-      setNetworkStatus(nextState);
-
-      if (nextState === 'offline') {
-        void probeOnlineAiConnectivity({ forceLiveTest: false });
-        reportAppError('wifi_offline');
-      } else if (nextState === 'online' && prev === 'offline') {
-        void probeOnlineAiConnectivity({ forceLiveTest: true, resetCooldown: true });
-        if (settingsRef.current.calendarWarrantySync) {
-          void flushPendingCalendarReminders();
-        }
-        const queuedCount = pendingSyncRef.current.length;
-        if (queuedCount > 0) {
-          setPendingSyncOrders([]);
-          setSettings((s) => ({ ...s, lastSyncedAt: new Date().toISOString() }));
-          if (getGoogleAccessToken()) {
-            void runSmartBackup({ uploadToDrive: true, triggerFileDownload: false }).catch(() => {});
-          }
-          const msg = `Có mạng lại rồi anh, em đã chuyển lại Online và đồng bộ xong ${queuedCount} đơn`;
-          speakUrgent(msg);
-          showFloatingToast({
-            severity: 'success',
-            title: 'Đã có mạng — Đồng bộ hoàn tất',
-            message: msg,
-          });
-        } else {
-          const msg = 'Đã kết nối lại Internet — Chế độ Online sẵn sàng.';
-          showFloatingToast({
-            severity: 'success',
-            title: 'Đã có mạng trở lại',
-            message: msg,
-          });
-        }
-      }
-    };
-
-    try {
-      void Network.getStatus()
-        .then((st) => applyConnectedState(Boolean(st.connected)))
-        .catch(() => applyConnectedState(typeof navigator === 'undefined' ? true : navigator.onLine));
-
-      void Network.addListener('networkStatusChange', (st) => {
-        applyConnectedState(Boolean(st.connected));
-      })
-        .then((h) => {
-          netHandle = h;
-        })
-        .catch(() => {});
-    } catch {
-      // Safe offline fallback
-    }
-
-    const onOnline = () => applyConnectedState(true);
-    const onOffline = () => applyConnectedState(false);
-    window.addEventListener('online', onOnline);
-    window.addEventListener('offline', onOffline);
-
-    return () => {
-      mounted = false;
-      void netHandle?.remove().catch(() => {});
-      window.removeEventListener('online', onOnline);
-      window.removeEventListener('offline', onOffline);
-    };
-  }, [appReady, settings.assistantEnabled, settings.assistantVolume, settings.voicePersona]);
+    return startNetworkGuard((nextState, previousState) => {
+      networkGuardStatusHandlerRef.current(nextState, previousState);
+    });
+  }, [appReady]);
 
   // Part 2: Habit Delivery Hour Reminder (e.g. 9h morning reminder when pending orders exist)
   useEffect(() => {
@@ -3643,6 +3807,11 @@ export default function App() {
               ? {
                   ...l,
                   readAt: opts?.markRead ? new Date(nowMs).toISOString() : l.readAt,
+                  profileId: item.profileId ?? l.profileId,
+                  notificationTag: item.notificationTag ?? l.notificationTag,
+                  depositDetected: item.depositDetected ?? l.depositDetected,
+                  depositAmount: item.depositAmount ?? l.depositAmount,
+                  depositDedupKey: item.depositDedupKey ?? l.depositDedupKey,
                 }
               : l
           ),
@@ -3656,10 +3825,15 @@ export default function App() {
         time: timeLabel,
         logLine:
           opts?.logLine || `Đã nhận thông báo: ${item.appName} - ${contentText} - ${timeLabel}`,
-        timestampMs: nowMs,
+        timestampMs: item.timestamp ? (Date.parse(item.timestamp) || nowMs) : nowMs,
         packageName: item.packageName,
+        profileId: item.profileId,
+        notificationTag: item.notificationTag,
         sender: item.sender,
         message: item.message,
+        depositDetected: item.depositDetected,
+        depositAmount: item.depositAmount,
+        depositDedupKey: item.depositDedupKey,
         readAt: opts?.markRead ? new Date(nowMs).toISOString() : undefined,
       };
       return pruneNotificationLogs([logEntry, ...prev], retention);
@@ -3765,19 +3939,18 @@ export default function App() {
   };
 
   const handleCreateOrderFromProactiveSuggestion = (sug: ProactiveNotifSuggestion) => {
-    const nextList = proactiveSuggestionsRef.current.map((s) =>
-      s.id === sug.id ? { ...s, status: 'ordered' as const } : s
-    );
-    proactiveSuggestionsRef.current = nextList;
-    setProactiveSuggestions(nextList);
+    // Opening the prefilled order form is not a saved order. Keep the deposit draft
+    // pending until the user explicitly confirms and saves the actual order.
     setActiveProactiveBanner((cur) => (cur?.id === sug.id ? null : cur));
     setViewingProactiveOriginal((cur) => (cur?.id === sug.id ? null : cur));
 
     setOrderPrefill({
-      customerName: normalizeVietnamesePersonName(sug.extracted.customerName || sug.sender || '').toLocaleUpperCase('vi-VN'),
-      phone: sug.extracted.phone || '',
-      address: sug.extracted.address ? normalizeVietnameseAddress(sug.extracted.address) : '',
-      productName: sug.extracted.productName || '',
+      customerName: normalizeVietnamesePersonName(
+        sug.requiresCustomerMatch ? '' : (sug.extracted.customerName || '')
+      ).toLocaleUpperCase('vi-VN'),
+      phone: sug.requiresCustomerMatch ? '' : (sug.extracted.phone || ''),
+      address: sug.requiresCustomerMatch ? '' : (sug.extracted.address ? normalizeVietnameseAddress(sug.extracted.address) : ''),
+      productName: sug.requiresProductMatch ? '' : (sug.extracted.productName || ''),
       depositAmount: sug.extracted.amount,
       depositMethod: sug.extracted.bankName || sug.group === 'bank_transfer' ? 'transfer' : undefined,
       bankName: sug.extracted.bankName,
@@ -3785,7 +3958,9 @@ export default function App() {
       bankAccountOwner: sug.extracted.bankAccountOwner || '',
       deliveryDate: sug.extracted.deliveryDate,
       notes: sug.extracted.notes,
-      autoFillNotice: `Gợi ý từ thông báo ${sug.appName} — anh kiểm tra lại trước khi xác nhận lưu đơn.`,
+      autoFillNotice: sug.kind === 'deposit_received'
+        ? `Nháp tiền cọc từ ${sug.appName} — Chờ xác nhận.${sug.requiresCustomerMatch ? ' Cần ghép khách.' : ''}${sug.requiresProductMatch ? ' Cần ghép máy.' : ''} Vui lòng kiểm tra và bổ sung trước khi lưu đơn.`
+        : `Gợi ý từ thông báo ${sug.appName} — anh kiểm tra lại trước khi xác nhận lưu đơn.`,
     });
     handleSelectTab('orders');
     finishWorkAssistantSession(sug.id);
@@ -3990,6 +4165,32 @@ export default function App() {
   };
 
   const handleReplayProactiveSuggestion = (sug: ProactiveNotifSuggestion) => {
+    if (sug.kind === 'deposit_received') {
+      // Deposit summaries use local TTS and do not depend on AI/API availability
+      // or the generic Work Assistant yes/no microphone-confirmation switch.
+      void nativeSpeakNativeTts(sug.speechPrompt, false, {
+        volume: settingsRef.current.assistantVolume,
+        persona: settingsRef.current.voicePersona,
+        speechRate: settingsRef.current.speechRate,
+      }).then((spoken) => {
+        if (!spoken) speakVietnamese(sug.speechPrompt, {
+          volume: settingsRef.current.assistantVolume,
+          persona: settingsRef.current.voicePersona,
+          rate: settingsRef.current.speechRate,
+          enabled: true,
+          interrupt: false,
+        });
+      }).catch(() => {
+        speakVietnamese(sug.speechPrompt, {
+          volume: settingsRef.current.assistantVolume,
+          persona: settingsRef.current.voicePersona,
+          rate: settingsRef.current.speechRate,
+          enabled: true,
+          interrupt: false,
+        });
+      });
+      return;
+    }
     if (settingsRef.current.proactiveNotifVoiceEnabled === false || !settingsRef.current.assistantEnabled) return;
     if (!workAssistantQueueRef.current.some((item) => item.id === sug.id) && workAssistantActiveSuggestionRef.current?.id !== sug.id) {
       workAssistantQueueRef.current.push(sug);
@@ -4057,14 +4258,17 @@ export default function App() {
   };
 
   // Work Assistant scans persisted History rows only. Notification ingestion itself never
-  // runs the detector; this is the single entry point for deposit/transfer recognition.
+  // creates drafts in the notification callback. This local detector runs on the persisted
+  // notification row, so it also recovers a deposit received while the app/WebView was closed.
   useEffect(() => {
-    if (!appReady || settings.proactiveNotifAssistantEnabled === false) return;
+    if (!appReady) return;
 
     if (!workAssistantProcessedHydratedRef.current) {
       workAssistantProcessedHydratedRef.current = true;
       try {
-        const raw = localStorage.getItem('vl_work_assistant_processed_history_v1');
+        // Version the processed cursor so earlier parser misses are re-evaluated once
+        // by the deterministic deposit detector, without replaying old voice prompts.
+        const raw = localStorage.getItem('vl_work_assistant_processed_history_v2');
         const ids = raw ? JSON.parse(raw) : [];
         if (Array.isArray(ids)) workAssistantProcessedHistoryRef.current = new Set(ids.filter((id) => typeof id === 'string'));
       } catch {
@@ -4078,44 +4282,64 @@ export default function App() {
     const addedSuggestions: ProactiveNotifSuggestion[] = [];
 
     for (const entry of orderedHistory) {
-      if (!entry.id || processed.has(entry.id)) continue;
-      processed.add(entry.id);
-      newlyProcessedIds.push(entry.id);
-
+      if (!entry.id) continue;
       const timestampMs = Number(entry.timestampMs || Date.parse(entry.readAt || '') || Date.now());
       if (Date.now() - timestampMs > 7 * 24 * 60 * 60 * 1000) continue;
       const item: NotificationItem = {
         id: entry.id,
         packageName: entry.packageName || '',
+        profileId: entry.profileId,
+        notificationTag: entry.notificationTag,
         appName: entry.appName || 'Thông báo',
         sender: entry.sender || '',
         message: entry.message || entry.content || '',
         timestamp: new Date(timestampMs).toISOString(),
         readAloud: false,
+        depositDetected: entry.depositDetected,
+        depositAmount: entry.depositAmount,
+        depositDedupKey: entry.depositDedupKey,
       };
-      if (!isWorkAssistantHistorySourceItem(item)) continue;
+      const isDepositCandidate = Boolean(item.depositDetected || detectDepositNotification(item));
+      const alreadyHasSuggestion = proactiveSuggestionsRef.current.some((suggestion) =>
+        suggestion.notificationId === item.id ||
+        (item.depositDedupKey && suggestion.dedupKey === item.depositDedupKey)
+      );
+      // Recheck processed deposit rows if the prior process died between cursor
+      // persistence and draft persistence; existing drafts are deduped above.
+      if (processed.has(entry.id) && (!isDepositCandidate || alreadyHasSuggestion)) continue;
+      processed.add(entry.id);
+      newlyProcessedIds.push(entry.id);
+      if (!isWorkAssistantHistorySourceItem(item) && !item.depositDetected && !isDepositCandidate) continue;
 
       const suggestion = analyzeNotificationForProactivePrompt(
         item,
         customers,
         settingsRef.current,
-        [...addedSuggestions, ...proactiveSuggestionsRef.current]
+        [...addedSuggestions, ...proactiveSuggestionsRef.current],
+        inventory
       );
       if (!suggestion) continue;
-      // Preserve the existing user setting that disables automatic bank-transfer
-      // order prompts; the raw notification remains in History either way.
-      if (suggestion.group === 'bank_transfer' && settingsRef.current.autoOrderFromBankEnabled === false) {
+      // The financial notification always creates a pending draft, not a saved order.
+      // The legacy auto-order switch may still suppress non-draft bank prompts only.
+      if (suggestion.group === 'bank_transfer' && suggestion.kind !== 'deposit_received'
+          && settingsRef.current.autoOrderFromBankEnabled === false) {
         continue;
       }
 
       addedSuggestions.push(suggestion);
       const inQuiet = isWithinProactiveQuietHours(settingsRef.current);
+      const isDepositDraft = suggestion.kind === 'deposit_received';
       const voiceAllowed =
         document.visibilityState === 'visible' &&
         settingsRef.current.proactiveNotifVoiceEnabled !== false &&
         settingsRef.current.assistantEnabled &&
         !inQuiet;
-      if (voiceAllowed) {
+      if (isDepositDraft) {
+        // Android NotificationListenerService has already posted the system alert
+        // and spoken a local TTS summary. Do not route this financial event through
+        // the yes/no microphone confirmation queue; the card itself stays pending.
+        suggestion.status = 'pending';
+      } else if (voiceAllowed) {
         workAssistantQueueRef.current.push(suggestion);
       } else {
         suggestion.status = 'deferred';
@@ -4125,16 +4349,11 @@ export default function App() {
       }
     }
 
-    if (newlyProcessedIds.length) {
-      try {
-        localStorage.setItem('vl_work_assistant_processed_history_v1', JSON.stringify([...processed].slice(-3000)));
-      } catch {
-        // Keep in-memory dedupe if local storage is unavailable.
-      }
-    }
     if (addedSuggestions.length) {
       const nextList = [...addedSuggestions.reverse(), ...proactiveSuggestionsRef.current].slice(0, 120);
       proactiveSuggestionsRef.current = nextList;
+      // Persist the draft synchronously before advancing the processed-history cursor.
+      saveProactiveSuggestions(nextList);
       setProactiveSuggestions(nextList);
       // Keep the visible action card aligned with the next item that will actually
       // be spoken. When multiple History rows arrive together, do not show the newest
@@ -4142,12 +4361,30 @@ export default function App() {
       const visibleSuggestion =
         workAssistantQueueRef.current[0] || addedSuggestions[addedSuggestions.length - 1];
       setActiveProactiveBanner(visibleSuggestion);
+      const depositDrafts = addedSuggestions.filter((suggestion) => suggestion.kind === 'deposit_received');
+      if (depositDrafts.length) {
+        const newestDeposit = depositDrafts[depositDrafts.length - 1];
+        showFloatingToast({
+          severity: 'success',
+          title: 'Đã tạo nháp tiền cọc',
+          message: `${newestDeposit.shortSummary}. Chờ xác nhận${newestDeposit.requiresCustomerMatch ? ' · Cần ghép khách' : ''}${newestDeposit.requiresProductMatch ? ' · Cần ghép máy' : ''}.`,
+          details: newestDeposit.rawMessage,
+        });
+      }
       if (workAssistantQueueRef.current.length) startNextWorkAssistantPrompt();
+    }
+    if (newlyProcessedIds.length) {
+      try {
+        localStorage.setItem('vl_work_assistant_processed_history_v2', JSON.stringify([...processed].slice(-3000)));
+      } catch {
+        // Keep in-memory dedupe if local storage is unavailable.
+      }
     }
   }, [
     appReady,
     notificationLogs,
     customers,
+    inventory,
     settings.proactiveNotifAssistantEnabled,
     settings.proactiveNotifVoiceEnabled,
     settings.assistantEnabled,
@@ -4392,9 +4629,14 @@ export default function App() {
               <button
                 type="button"
                 onClick={async () => {
-                  const unlocked = await requestUnlockFromLockScreen();
-                  if (!unlocked && isNativeAndroid()) {
-                    getBridge()?.showLockScreenOverlay?.({ visible: false }).catch(() => {});
+                  try {
+                    const unlocked = await withActionTimeout(() => requestUnlockFromLockScreen(), 30_000, 'Mở khóa máy');
+                    if (!unlocked && isNativeAndroid()) {
+                      await getBridge()?.showLockScreenOverlay?.({ visible: false }).catch(() => {});
+                    }
+                  } catch (error) {
+                    if (isNativeAndroid()) void getBridge()?.showLockScreenOverlay?.({ visible: false }).catch(() => {});
+                    showFloatingToast({ severity: 'warning', title: 'Mở khóa', message: error instanceof Error ? error.message : 'Không hoàn tất được xác thực.' });
                   }
                 }}
                 className="btn-glass-secondary flex-1 min-h-[42px] px-3 text-xs font-bold text-white border-white/45 cursor-pointer"
@@ -4528,12 +4770,8 @@ export default function App() {
       {/* Independent Scrollable Main Content Container (reserves exact fixed bottom tab bar height) */}
       <main
         ref={mainScrollRef}
-        onTouchStart={handleMainTouchStart}
-        onTouchMove={handleMainTouchMove}
-        onTouchEnd={handleMainTouchEnd}
-        onTouchCancel={resetSwipeGesture}
         onScroll={activeTab === 'web' ? handleWebContentScroll : undefined}
-        className={`flex-1 min-h-0 overflow-y-auto overscroll-y-contain touch-pan-y lg:overflow-visible w-full mx-auto ${activeTab === 'web' ? 'max-w-none px-0 pt-0' : 'max-w-7xl px-3 md:px-6'} ${
+        className={`app-tab-scroll flex-1 min-h-0 overflow-y-auto overscroll-y-contain touch-pan-y lg:overflow-visible w-full mx-auto ${activeTab === 'web' ? 'max-w-none px-0 pt-0' : 'max-w-7xl px-3 md:px-6'} ${
           activeTab === 'web'
             ? 'pt-0'
             : activeTab === 'settings'
@@ -4576,8 +4814,14 @@ export default function App() {
                       });
                       return;
                     }
-                    await nativeCallPhone(topC.phone, topC.name);
-                    speakAction(`Đang gọi cho ${topC.name}`);
+                    try {
+                      await withActionTimeout(() => nativeCallPhone(topC.phone, topC.name), 8_000, 'Gọi khách hàng');
+                      speakAction(`Đang mở cuộc gọi cho ${topC.name}`);
+                    } catch (error) {
+                      const message = error instanceof Error ? error.message : `Không mở được cuộc gọi cho ${topC.name}.`;
+                      showFloatingToast({ severity: 'error', title: 'Không gọi được', message });
+                      speakAction(message);
+                    }
                   }}
                   className="btn-glass-3d min-h-[32px] px-3 text-xs font-bold cursor-pointer"
                 >
@@ -4754,9 +4998,19 @@ export default function App() {
                   message: 'Tất cả lịch giao máy và bảo hành của khách này đã đồng bộ rồi ạ.',
                 };
               }
-              const batch = await syncRemindersBatch(targets, calendarRemindersRef.current, {
-                allowPatchExisting: options?.allowPatchExisting,
-              });
+              let batch: Awaited<ReturnType<typeof syncRemindersBatch>>;
+              try {
+                batch = await withActionTimeout(() => syncRemindersBatch(targets, calendarRemindersRef.current, {
+                  allowPatchExisting: options?.allowPatchExisting,
+                }), 25_000, 'Đồng bộ lịch khách hàng');
+              } catch (error) {
+                return {
+                  ok: false,
+                  syncedCount: 0,
+                  needsConfirmCount: 0,
+                  message: error instanceof Error ? error.message : 'Không đồng bộ được lịch của khách hàng.',
+                };
+              }
               calendarRemindersRef.current = batch.updatedAll;
               setCalendarReminders(batch.updatedAll);
               if (batch.authRequired) {
@@ -5102,7 +5356,7 @@ export default function App() {
         {/* Bottom spacer reserving fixed bottom tab bar height + 14px protruding center orb */}
         <div
           className="lg:hidden shrink-0 pointer-events-none"
-          style={{ height: `${keyboardOffset > 100 ? Math.min(keyboardOffset + 24, 340) : activeTab === 'web' && webNavHidden ? 0 : bottomBarHeight + 24}px` }}
+          style={{ height: `${keyboardOffset > 100 ? (keyboardOverlayOffset > 100 ? Math.min(keyboardOverlayOffset + 24, 340) : 24) : activeTab === 'web' && webNavHidden ? 0 : bottomBarHeight + 24}px` }}
           aria-hidden="true"
         />
       </main>
@@ -5113,7 +5367,7 @@ export default function App() {
         style={{ position: 'fixed', left: 0, right: 0, bottom: 0 }}
         aria-hidden={keyboardOffset > 100}
         className={`lg:hidden z-40 min-h-[78px] bg-white/80 text-slate-900 backdrop-blur-2xl border-t border-white/85 rounded-t-[24px] shadow-[0_-8px_32px_rgba(79,70,229,0.16),inset_0_1.5px_1px_rgba(255,255,255,0.9)] px-[2px] pt-[5px] pb-[max(5px,env(safe-area-inset-bottom))] transition-transform duration-150 overflow-visible ${
-          keyboardOffset > 100 || (activeTab === 'web' && webNavHidden) ? 'translate-y-full pointer-events-none' : 'translate-y-0'
+          keyboardOffset > 100 || (activeTab === 'web' && webNavHidden) ? 'translate-y-full opacity-0 invisible pointer-events-none' : 'translate-y-0 opacity-100 visible'
         }`}
       >
         <div className="flex items-stretch justify-between w-full gap-[2px] sm:gap-[4px]">
@@ -5234,7 +5488,11 @@ export default function App() {
                 onClick={async () => {
                   const list = pendingCalendarPatchConfirm;
                   setPendingCalendarPatchConfirm(null);
-                  await flushPendingCalendarReminders(list, true);
+                  try {
+                    await withActionTimeout(() => flushPendingCalendarReminders(list, true), 25_000, 'Cập nhật Google Lịch');
+                  } catch (error) {
+                    showFloatingToast({ severity: 'error', title: 'Google Lịch', message: error instanceof Error ? error.message : 'Không cập nhật được lịch.' });
+                  }
                 }}
                 className="btn-glass-3d flex-1 min-h-[40px] px-3 text-xs font-extrabold cursor-pointer"
               >
@@ -5879,6 +6137,7 @@ export default function App() {
         onTriggerWakeWindowCommand={handleWorkAssistantListenWindowCommand}
         onTriggerWakeWindowFinished={handleWorkAssistantListenWindowEnded}
         hideBubbleVisual={isNativeAndroid() && nativeBubbleOverlayActive}
+        keyboardVisible={keyboardOffset > 100}
       />
 
       {exitToastVisible && (

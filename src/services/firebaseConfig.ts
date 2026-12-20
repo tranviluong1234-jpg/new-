@@ -67,6 +67,22 @@ function cleanValue(val: unknown): string {
   return trimmed;
 }
 
+function mergeNonEmptyFirebaseConfig(
+  primary: Partial<FirebaseWebConfig>,
+  fallback: Partial<FirebaseWebConfig>
+): Partial<FirebaseWebConfig> {
+  const fields: Array<keyof FirebaseWebConfig> = [
+    'apiKey', 'authDomain', 'projectId', 'storageBucket', 'messagingSenderId', 'appId',
+  ];
+  const merged: Partial<FirebaseWebConfig> = {};
+  fields.forEach((field) => {
+    const preferred = cleanValue(primary[field]);
+    const backup = cleanValue(fallback[field]);
+    if (preferred || backup) merged[field] = preferred || backup;
+  });
+  return merged;
+}
+
 /**
  * Vite replaces `import.meta.env.VITE_FIREBASE_*` statically at build time.
  * Always reference each literal property directly so Vite bundles them into dist/ and Android APK assets.
@@ -123,28 +139,37 @@ export function subscribeFirebaseConfig(
 }
 
 export async function initFirebaseConfig(): Promise<FirebaseConfigDiagnostics> {
+  const localRuntime = readLocalRuntimeConfigSync();
   try {
     const pref = await Preferences.get({ key: RUNTIME_CONFIG_STORAGE_KEY });
     if (pref?.value) {
       const parsed = JSON.parse(pref.value) as Partial<FirebaseWebConfig>;
-      const normalized: Partial<FirebaseWebConfig> = {
+      const normalized = mergeNonEmptyFirebaseConfig(localRuntime, {
         apiKey: cleanValue(parsed.apiKey),
         authDomain: cleanValue(parsed.authDomain),
         projectId: cleanValue(parsed.projectId),
         storageBucket: cleanValue(parsed.storageBucket),
         messagingSenderId: cleanValue(parsed.messagingSenderId),
         appId: cleanValue(parsed.appId),
-      };
+      });
       cachedRuntimeConfig = normalized;
+      const serialized = JSON.stringify(normalized);
       try {
-        localStorage.setItem(RUNTIME_CONFIG_STORAGE_KEY, JSON.stringify(normalized));
+        localStorage.setItem(RUNTIME_CONFIG_STORAGE_KEY, serialized);
       } catch {
         // Ignore storage error
       }
+      if (Object.values(normalized).some(Boolean)) {
+        try { await Preferences.set({ key: RUNTIME_CONFIG_STORAGE_KEY, value: serialized }); } catch { /* local cache remains valid */ }
+      }
+    } else {
+      cachedRuntimeConfig = mergeNonEmptyFirebaseConfig(localRuntime, {});
     }
   } catch {
-    // Ignore Preferences unavailability
+    cachedRuntimeConfig = mergeNonEmptyFirebaseConfig(localRuntime, {});
+    // Ignore Preferences unavailability; localStorage remains the fallback.
   }
+
   const diag = getFirebaseConfigDiagnostics();
   notifyListeners();
   return diag;
@@ -237,14 +262,36 @@ export function isFirebaseWebConfigured(): boolean {
 export async function saveRuntimeFirebaseConfig(
   input: Partial<FirebaseWebConfig>
 ): Promise<FirebaseConfigDiagnostics> {
-  const normalized: FirebaseWebConfig = {
-    apiKey: cleanValue(input.apiKey),
-    authDomain: cleanValue(input.authDomain),
-    projectId: cleanValue(input.projectId),
-    storageBucket: cleanValue(input.storageBucket),
-    messagingSenderId: cleanValue(input.messagingSenderId),
-    appId: cleanValue(input.appId),
-  };
+  // Settings save can hydrate a partial form; a blank field must not erase a
+  // valid value already stored locally. Full removal uses clearRuntimeFirebaseConfig().
+  let existingRuntime = readLocalRuntimeConfigSync();
+  try {
+    const pref = await Preferences.get({ key: RUNTIME_CONFIG_STORAGE_KEY });
+    if (pref?.value) {
+      const parsed = JSON.parse(pref.value) as Partial<FirebaseWebConfig>;
+      existingRuntime = mergeNonEmptyFirebaseConfig(existingRuntime, {
+        apiKey: cleanValue(parsed.apiKey),
+        authDomain: cleanValue(parsed.authDomain),
+        projectId: cleanValue(parsed.projectId),
+        storageBucket: cleanValue(parsed.storageBucket),
+        messagingSenderId: cleanValue(parsed.messagingSenderId),
+        appId: cleanValue(parsed.appId),
+      });
+    }
+  } catch {
+    // Continue from localStorage when Preferences is unavailable or malformed.
+  }
+  const normalized = mergeNonEmptyFirebaseConfig(
+    {
+      apiKey: cleanValue(input.apiKey),
+      authDomain: cleanValue(input.authDomain),
+      projectId: cleanValue(input.projectId),
+      storageBucket: cleanValue(input.storageBucket),
+      messagingSenderId: cleanValue(input.messagingSenderId),
+      appId: cleanValue(input.appId),
+    },
+    existingRuntime,
+  ) as FirebaseWebConfig;
 
   cachedRuntimeConfig = normalized;
   const serialized = JSON.stringify(normalized);

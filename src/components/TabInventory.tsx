@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Capacitor } from '@capacitor/core';
-import { App as CapacitorApp } from '@capacitor/app';
 import { Directory, Filesystem } from '@capacitor/filesystem';
 import { InventoryItem, Order } from '../types/app';
 import { stripAccentsLower } from '../utils/assistantEngine';
@@ -92,14 +91,12 @@ export const TabInventory: React.FC<TabInventoryProps> = ({
     if (!pendingDeleteItem) return;
     const onKeyDown = (event: KeyboardEvent) => { if (event.key === 'Escape') setPendingDeleteItem(null); };
     window.addEventListener('keydown', onKeyDown);
-    let backHandle: { remove: () => Promise<void> } | undefined;
-    if (Capacitor.isNativePlatform()) {
-      void CapacitorApp.addListener('backButton', () => setPendingDeleteItem(null)).then((handle) => { backHandle = handle; });
-    }
-    return () => {
-      window.removeEventListener('keydown', onKeyDown);
-      void backHandle?.remove().catch(() => {});
-    };
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [pendingDeleteItem]);
+
+  useEffect(() => {
+    if (!pendingDeleteItem) return;
+    return registerBackModalHandler('inventory-delete-confirm', () => { setPendingDeleteItem(null); return true; });
   }, [pendingDeleteItem]);
 
   useEffect(() => {

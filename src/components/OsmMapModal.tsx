@@ -20,6 +20,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { loadServiceApiKeys } from '../services/serviceKeys';
 import { registerBackModalHandler } from '../utils/backNavigation';
+import { withActionTimeout } from '../utils/asyncActionGuard';
 import {
   isNativeAndroid,
   nativeGetCurrentGps,
@@ -71,6 +72,9 @@ interface RouteResult {
 }
 
 type TravelProfile = 'driving' | 'bike' | 'foot';
+
+const withMapTimeout = <T,>(promise: Promise<T>, timeoutMs = 8_000, label = 'Định vị'): Promise<T> =>
+  withActionTimeout(promise, timeoutMs, label);
 
 const DEFAULT_SHOP_COORDS: LatLngPoint = {
   lat: 10.7445,
@@ -292,7 +296,7 @@ export const OsmMapModal: React.FC<OsmMapModalProps> = ({
     const clean = addr.trim();
     if (!clean) return null;
     try {
-      const point = await osmGeocodeAddress(clean);
+      const point = await withMapTimeout(osmGeocodeAddress(clean), 8_000, 'Tìm địa chỉ');
       if (point) {
         return {
           lat: point.lat,
@@ -309,7 +313,7 @@ export const OsmMapModal: React.FC<OsmMapModalProps> = ({
 
   const reverseLabelForCoords = async (lat: number, lon: number, fallbackLabel: string) => {
     try {
-      const displayName = await osmReverseGeocode(lat, lon);
+      const displayName = await withMapTimeout(osmReverseGeocode(lat, lon), 8_000, 'Đọc tên vị trí');
       if (displayName && !/^-?\d+\.\d+,\s*-?\d+\.\d+$/.test(displayName)) {
         return `Vị trí của anh (${displayName})`;
       }
@@ -323,7 +327,7 @@ export const OsmMapModal: React.FC<OsmMapModalProps> = ({
     async (opts?: { silentFallback?: boolean }) => {
       setGpsLoading(true);
       setStatusNote('Đang bắt tín hiệu GPS định vị của anh...');
-
+      try {
       const applyGpsCoords = async (lat: number, lon: number, accuracy?: number) => {
         setGpsDisabled(false);
         setOriginMode('gps');
@@ -348,7 +352,7 @@ export const OsmMapModal: React.FC<OsmMapModalProps> = ({
 
       // 1. Try native Android Capacitor GPS bridge first (checks GPS switch & bypasses WebView stalls)
       try {
-        const nativeRes = await nativeGetCurrentGps();
+        const nativeRes = await withMapTimeout(nativeGetCurrentGps(), 8_000, 'Đọc GPS Android');
         if (nativeRes?.ok && typeof nativeRes.lat === 'number' && typeof nativeRes.lon === 'number') {
           await applyGpsCoords(nativeRes.lat, nativeRes.lon, nativeRes.accuracy);
           return true;
@@ -437,6 +441,14 @@ export const OsmMapModal: React.FC<OsmMapModalProps> = ({
       setOriginPoint(pt ? { ...pt, label: `Cửa hàng (${shopAddress})` } : DEFAULT_SHOP_COORDS);
       setStatusNote('Thiết bị chưa hỗ trợ GPS trình duyệt — đang chỉ đường từ Cửa hàng Bình Tân.');
       return false;
+      } catch (error) {
+        setOriginMode('shop');
+        setOriginPoint(DEFAULT_SHOP_COORDS);
+        setStatusNote(error instanceof Error ? `${error.message} Đang dùng vị trí cửa hàng.` : 'Không xác định được GPS. Đang dùng vị trí cửa hàng.');
+        return false;
+      } finally {
+        setGpsLoading(false);
+      }
     },
     [geocodeAddress, shopAddress]
   );

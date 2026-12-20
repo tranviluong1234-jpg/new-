@@ -148,10 +148,16 @@ public class WeatherCalendarWidgetProvider extends AppWidgetProvider {
             }
             views.setInt(R.id.widget_root, "setBackgroundResource", background);
 
+            // Dedicated PendingIntent identity and explicit voice deep-link. The widget
+            // root retains its separate PendingIntent that only opens the home screen.
             Intent mic = new Intent(context, MainActivity.class)
+                    .setAction(Intent.ACTION_VIEW)
                     .setComponent(new ComponentName(context, MainActivity.class))
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-            mic.putExtra("open_assistant_voice", true);
+                    .setData(android.net.Uri.parse("viluong://assistant/voice?voice_listen=1&source=widget_mic&id=" + id))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP
+                            | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            mic.putExtra(MainActivity.EXTRA_OPEN_ASSISTANT_VOICE, true);
+            mic.putExtra(MainActivity.EXTRA_VOICE_LISTEN, true);
             mic.putExtra("trigger_source", "widget_mic");
             mic.putExtra(MainActivity.EXTRA_WAKE_WORD_DETECTED, true);
             mic.putExtra(MainActivity.EXTRA_ASSISTANT_TRIGGER, "widget_mic");

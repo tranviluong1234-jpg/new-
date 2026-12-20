@@ -1,0 +1,270 @@
+VĨ LƯƠNG BUSINESS — KIỂM TRA VÀ THAY ĐỔI
+Ngày rà soát: 21/12/2026
+Mã ứng dụng giữ nguyên: com.viluong.ai.business
+
+======================================================================
+0. KẾT LUẬN TRUNG THỰC
+======================================================================
+
+Gói ZIP này chứa TOÀN BỘ REPO MÃ NGUỒN hiện hành đã sửa, các file kiểm thử
+và báo cáo này. Đây KHÔNG phải APK đã build hoặc APK đã kiểm thử trên máy.
+
+Không thể xác nhận "không còn lỗi tồn đọng" ở mức phát hành vì môi trường
+rà soát không có node_modules/Vite, không có Android SDK/adb và Gradle
+Wrapper không tải được Gradle 9.8.2 do lỗi DNS tới services.gradle.org.
+Ngoài ra, bundle WebView đóng sẵn trong android/app/src/main/assets/public
+là bundle cũ. Trước khi build APK phải chạy build web và Capacitor sync theo
+hướng dẫn ở mục 5; workflow GitHub Actions hiện đã có các bước này.
+
+Không có APK mới được tạo trong lần rà soát này. Các mục ghi "Đạt" dưới đây
+chỉ áp dụng đúng phạm vi kiểm tra mã nguồn, kiểm tra cú pháp XML/TS và test
+mô phỏng đã nêu; mục cần thiết bị được ghi rõ "Cần test lại".
+
+======================================================================
+1. KẾT QUẢ KIỂM TRA TỪNG HẠNG MỤC
+======================================================================
+
+1.1. Widget thời tiết / lịch âm — ĐẠT KIỂM TRA XML; CẦN BUILD APK
+- 33 file Android XML trong res/ đã parse thành công, không có lỗi XML.
+- weather_calendar_widget_info.xml và widget_lunar_weather.xml đều tham
+  chiếu @string/widget_weather_calendar_description.
+- strings.xml có định nghĩa đúng tên resource trên.
+- Chưa chạy aapt/Gradle nên chưa xác nhận Android resource linking thực tế.
+
+1.2. Bàn phím, thanh 9 tab, vuốt tab và tab Web — ĐẠT LOGIC/TEST; CẦN THỬ MÁY
+- App.tsx ẩn thanh 9 tab khi keyboardOffset > 100.
+- Main content có touch-action pan-y pinch-zoom.
+- Axis lock nhận diện sau 10px; chỉ khóa ngang khi |dx| > |dy| * 1.25.
+- preventDefault chỉ dùng sau khi khóa trục X; dọc tiếp tục cuộn tự nhiên.
+- Đổi tab theo quãng đường 22% chiều rộng hoặc vận tốc > 0.35px/ms.
+- Vuốt được cập nhật bằng translate3d, requestAnimationFrame; khi kéo tắt
+  transition và giảm backdrop-filter/shadow; khi thả dùng cubic-bezier 240ms.
+- Bảo vệ cạnh 24px, input, button, iframe/video, carousel và vùng overflow-x.
+- EmbeddedBrowserManager giữ dispatchTouchEvent gốc cho WebView.
+- Test: 17/17 assertions; chưa đo FPS hoặc thử cảm ứng trực tiếp trên HONOR.
+
+1.3. Widget micro — ĐẠT KIỂM TRA SOURCE; CẦN THỬ PENDINGINTENT TRÊN MÁY
+- PendingIntent của micro riêng với URI viluong://assistant/voice?...voice_listen=1.
+- MainActivity nhận deep link/extra, định tuyến tới trợ lý và lệnh nghe.
+- Chưa cài APK để nhấn widget khi app đang đóng/nền/đã chạy.
+
+1.4. Video fullscreen — ĐẠT KIỂM TRA SOURCE; CẦN THỬ XOAY NGANG
+- TabWeb fullscreen dùng 100vw x 100dvh, bỏ safe-area padding trên player.
+- Native MainActivity có xử lý immersive system bars/cutout và phục hồi insets.
+- Hai lựa chọn Vừa khung (contain) và Phủ kín (cover); zoom cover theo tỷ lệ
+  viewport, có cập nhật khi resize/orientationchange.
+- Chưa kiểm tra vệt đen thực tế trên HONOR ở portrait/landscape.
+
+1.5. Icon app và ứng dụng kép — ĐẠT KIỂM TRA SOURCE; CẦN THỬ MAGICOS
+- Bridge lấy launcher apps theo LauncherApps/profile; icon Drawable -> Bitmap
+  -> Base64; cache key bao gồm profile/package/version.
+- NotificationListenerService học package/profile từ notification đến.
+- UI chỉ hiển thị fallback khi icon không có/không tải được.
+- Android/MagicOS có thể hạn chế cross-profile; cần xác minh bằng app clone thật.
+
+1.6. NetworkGuard và API key — ĐẠT 9/9 TEST MÔ PHỎNG; CẦN THỬ MẠNG THẬT
+- NetworkGuard debounce 6 giây và kiểm tra lại sau 1.5 giây.
+- Không coi lỗi một probe Google generate_204 là offline; bridge Android đọc
+  NetworkCapabilities và dùng probe dự phòng.
+- HTTP 401/403/429/500 được phân loại thành lỗi provider, không đổi banner
+  offline toàn app.
+- Hydrate khóa theo từng trường, trim và không ghi đè bằng chuỗi rỗng.
+- Test: 9/9; chưa thử Private DNS và Wi-Fi/4G trực tiếp trên thiết bị.
+
+1.7. Nhận diện tiền cọc — ĐẠT 16/16 TEST PARSER; CẦN THỬ NOTIFICATION THẬT
+- Có DepositNotificationDetector Java và parser TypeScript.
+- Nhận dạng dấu chấm/phẩy, triệu/tr/k, từ khóa cọc/đặt cọc/CK/nhận tiền.
+- Tránh lấy STK/số dư làm số tiền giao dịch; loại rút tiền/hoàn cọc.
+- Dedup key xét profile để app gốc và clone không gộp nhầm.
+- Raw notification được lưu/chẩn đoán; nháp chờ xác nhận, có cờ cần ghép khách/máy.
+- Test: 16/16 parser; chưa xác nhận ngân hàng/Zalo gửi raw vào listener trên HONOR.
+
+1.8. TTS lai Việt–Quảng Đông — ĐẠT 4/4 TEST TÁCH ĐOẠN; CẦN THỬ VOICE THẬT
+- splitViYue() tách chữ Hán thành yue-HK; tiếng Việt, số tiền và đơn vị
+  giữ ở vi-VN.
+- Native voice catalog nhận vi-VN/yue-HK và ưu tiên offline.
+- Khi thiếu yue-HK offline, thử native network voice/Web Speech/luồng web công
+  khai không API key; nếu lỗi/timeout thì đọc đoạn đó bằng vi-VN local.
+- Test: 4/4; chưa xác minh gói yue-HK offline hoặc chất lượng phát trên HONOR.
+
+1.9. Xuất/nhập JSON, nút async và Back — ĐẠT TEST LOGIC; CẦN THỬ ANDROID
+- Nguyên nhân gốc tại source gốc: xuất JSON chỉ dùng Blob + anchor download,
+  JSON.stringify chạy trên luồng giao diện, URL bị revoke ngay sau click; chưa
+  có timeout/cancel/finally hoặc lưu native phù hợp.
+- Bản sửa: JSON.stringify/parse trong Web Worker; timeout tối đa 12 giây;
+  try/catch/finally luôn dọn Worker/FileReader và reset busy state.
+- Android save: MediaStore Downloads/ViLuongAI; nếu lỗi hoặc Android cũ thì
+  mở SAF ACTION_CREATE_DOCUMENT; xác minh kích thước file sau ghi.
+- Có nút Hủy và Back handler riêng cho export/import; không mở overlay toàn
+  màn hình để khóa nút điều hướng trong lúc xuất.
+- Rà soát thêm in Bluetooth, in PDF/tệp, sync khách, Google Drive, bản đồ:
+  thay 5 helper timeout có promise.then(...).finally(...) dễ tạo Promise reject
+  không được xử lý bằng helper withActionTimeout dùng chung; thêm timeout và
+  catch/finally ở các thao tác tìm địa điểm, xin quyền pin và làm mới chẩn đoán mic.
+- Test: JSON worker 4/4; Back 7/7; async guard/source audit 12/12.
+- Chưa nhấn nút xuất trên Android thật để xác nhận file xuất hiện trong Download
+  hoặc SAF, và chưa kiểm tra hardware Back trên HONOR.
+
+======================================================================
+2. TỔNG KẾT TEST ĐÃ CHẠY
+======================================================================
+
+Lệnh tổng hợp: npm run test:all-safe
+
+- NetworkGuard: 9/9 đạt.
+- Deposit parser: 16/16 đạt.
+- Tab swipe: 17/17 assertions đạt.
+- splitViYue: 4/4 đạt.
+- JSON worker: 4/4 đạt.
+- Back navigation: 7/7 đạt.
+- Async timeout + audit các wrapper: 12/12 checks đạt.
+Tổng cộng: 69 checks/assertions theo các bộ test hiện có.
+
+Kiểm tra cú pháp TypeScript/TSX: TypeScript transpileModule 72 file, 0 lỗi cú pháp.
+Kiểm tra Android XML: 33 file, 0 lỗi parse; hai widget description đều resolve.
+package.json và bun.lock: tên package, 31 dependencies và 9 devDependencies khớp.
+Google Services: package trong google-services.json là com.viluong.ai.business.
+
+Các giới hạn build đã tái hiện:
+- npm run build: không chạy, `vite: not found` (node_modules chưa được cài).
+- npm run lint: không chạy, thiếu type definition `vite/client`.
+- Gradle compileDebugJavaWithJavac: không chạy, Gradle Wrapper không tải được
+  gradle-9.8.2-all.zip do UnknownHostException: services.gradle.org.
+- Môi trường không có Android SDK/adb để cài và thử thiết bị.
+
+Bundle WebView Android hiện chứa JS/CSS hash cũ, chưa được tạo lại từ source.
+Workflow .github/workflows/build-apk.yml có các bước bun install --frozen-lockfile,
+bun run lint, bun run build và npx --no-install cap sync android trước Gradle.
+Do đó cần chạy các bước đó trước khi cài/build APK; không build trực tiếp APK
+trên bundle assets hiện có rồi coi đó là bản cập nhật source mới.
+
+======================================================================
+3. DANH SÁCH FILE ĐÃ THAY ĐỔI SO VỚI REPO GỐC
+======================================================================
+
+Đã sửa (41 file):
+.env.example
+android/app/build.gradle
+android/app/src/main/java/com/viluong/ai/business/AiForegroundService.java
+android/app/src/main/java/com/viluong/ai/business/AudioCoordinator.java
+android/app/src/main/java/com/viluong/ai/business/EmbeddedBrowserManager.java
+android/app/src/main/java/com/viluong/ai/business/MainActivity.java
+android/app/src/main/java/com/viluong/ai/business/NotificationReaderService.java
+android/app/src/main/java/com/viluong/ai/business/ViLuongBridgePlugin.java
+android/app/src/main/java/com/viluong/ai/business/WeatherCalendarWidgetProvider.java
+package.json
+src/App.tsx
+src/components/ApiKeyCard.tsx
+src/components/AssistantMiniBrowser.tsx
+src/components/BluetoothPrintModal.tsx
+src/components/CategoryManagerModal.tsx
+src/components/DynamicWeatherIsland.tsx
+src/components/FilePrintModal.tsx
+src/components/FloatingAssistantBubble.tsx
+src/components/GoogleDriveSyncPanel.tsx
+src/components/OrderActionBubble.tsx
+src/components/OsmMapModal.tsx
+src/components/PaymentMethodBottomSheet.tsx
+src/components/TabAssistant.tsx
+src/components/TabCustomers.tsx
+src/components/TabHistory.tsx
+src/components/TabInventory.tsx
+src/components/TabNotifications.tsx
+src/components/TabOrders.tsx
+src/components/TabSettings.tsx
+src/components/TabWeb.tsx
+src/index.css
+src/services/apiKeyManager.ts
+src/services/firebaseConfig.ts
+src/services/proactiveNotificationAssistant.ts
+src/services/publicWebLookup.ts
+src/services/serviceKeys.ts
+src/types/app.ts
+src/utils/backNavigation.ts
+src/utils/capacitorBridge.ts
+src/utils/osmRouting.ts
+src/utils/tts.ts
+
+File mới (17 file):
+android/app/src/main/java/com/viluong/ai/business/DepositNotificationDetector.java
+android/app/src/main/java/com/viluong/ai/business/MonitoredAppIconCache.java
+src/services/depositNotificationParser.ts
+src/services/networkGuard.ts
+src/services/networkGuardState.ts
+src/services/providerErrorPolicy.ts
+src/utils/asyncActionGuard.ts
+src/utils/tabSwipeGesture.ts
+src/utils/viYueSegments.ts
+src/workers/jsonBackupExport.worker.ts
+tests/asyncActionGuard.test.mjs
+tests/backNavigation.test.mjs
+tests/depositNotificationParser.test.mjs
+tests/jsonBackupExport.worker.test.mjs
+tests/networkGuardState.test.mjs
+tests/tabSwipeGesture.test.mjs
+tests/viYueSegments.test.mjs
+
+Tổng: 58 file thay đổi/thêm mới so với repo gốc, cộng file báo cáo này.
+
+======================================================================
+4. DỌN DẸP / THÔNG TIN NHẠY CẢM
+======================================================================
+
+- Đã xóa thư mục tạm sinh ra bởi các lần chạy test .tmp-* khỏi gói.
+- Không tìm thấy *.log, *.tmp, *.bak, *~, .DS_Store trong repo sau dọn dẹp.
+- Không tìm thấy file *.jks, *.keystore, *.p12, *.pfx, id_rsa hoặc id_ed25519.
+- .env.example đã được để trống các API key placeholder; không có file .env thật.
+- google-services.json được giữ lại vì là cấu hình Firebase Android client cần
+  cho build; Google Firebase client API key là cấu hình phía client, không phải
+  private signing key/service-account secret. Không tìm thấy private key marker,
+  GitHub token, Slack token hoặc AWS access key trong scan này.
+- Không có node_modules, dist, .gradle hoặc APK do phiên này chưa build được.
+
+======================================================================
+5. HƯỚNG DẪN BUILD APK
+======================================================================
+
+Yêu cầu: Node.js tương thích với repo, Bun, JDK 21, Android SDK/platform/build-tools
+phù hợp cấu hình dự án. Firebase Android phải dùng google-services.json có package
+com.viluong.ai.business. Các API key riêng (nếu cần cho dịch vụ) đưa vào .env hoặc
+GitHub Actions Secrets; không commit khóa bí mật vào repo.
+
+Từ thư mục gốc repo:
+
+1) Cài dependencies đúng lockfile:
+   bun install --frozen-lockfile
+
+2) Kiểm tra TypeScript:
+   bun run lint
+
+3) Build WebView bundle:
+   bun run build
+
+4) Đồng bộ bundle/plugin vào Android (BẮT BUỘC vì assets/public hiện là bundle cũ):
+   npx --no-install cap sync android
+
+5) Build APK debug:
+   cd android
+   ./gradlew clean assembleDebug --no-daemon
+
+APK đầu ra:
+   android/app/build/outputs/apk/debug/app-debug.apk
+
+Windows dùng:
+   android\gradlew.bat clean assembleDebug --no-daemon
+
+Để build release đã ký, cấu hình signing secrets/keystore riêng trong CI; gói ZIP
+này không chứa keystore hoặc khóa ký release.
+
+======================================================================
+6. TRẠNG THÁI PHÁT HÀNH
+======================================================================
+
+Mã nguồn: ĐÃ CẬP NHẬT.
+Bộ test logic/source: ĐẠT theo kết quả ở mục 2.
+Build Web/lint: CẦN CHẠY LẠI trong môi trường có dependencies.
+Gradle/APK: CẦN BUILD LẠI trong môi trường có Gradle 9.8.2 và Android SDK.
+Kiểm thử HONOR/MagicOS: CẦN TEST LẠI trên thiết bị thật.
+
+Không khẳng định không còn lỗi tồn đọng cho đến khi build APK mới, cài trên máy
+và chạy các bài kiểm tra phần cứng, thông báo, widget, video, IME, lưu file và TTS.

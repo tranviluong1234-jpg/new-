@@ -31,6 +31,8 @@ import {
   Order,
 } from '../types/app';
 import { dispatchActionTtsEvent } from '../utils/tts';
+import { registerBackModalHandler } from '../utils/backNavigation';
+import { withActionTimeout } from '../utils/asyncActionGuard';
 import { Icon3D } from './Icon3D';
 import { LiquidToggle } from './LiquidControls';
 
@@ -49,6 +51,9 @@ interface GoogleDriveSyncPanelProps {
   onRunSmartBackupNow?: () => Promise<void>;
   onOpenRestoreModal?: (step: 'ask_restore' | 'phone_picker') => void;
 }
+
+const withDriveTimeout = <T,>(promise: Promise<T>, timeoutMs = 15_000, label = 'Google Drive'): Promise<T> =>
+  withActionTimeout(promise, timeoutMs, label);
 
 type ConfirmAction =
   | {
@@ -96,6 +101,15 @@ export const GoogleDriveSyncPanel: React.FC<GoogleDriveSyncPanelProps> = ({
   const [confirmModal, setConfirmModal] = useState<ConfirmAction | null>(null);
 
   useEffect(() => {
+    if (!showFilesModal && !confirmModal) return;
+    return registerBackModalHandler('google-drive-panel-modal', () => {
+      if (confirmModal) { setConfirmModal(null); return true; }
+      if (showFilesModal) { setShowFilesModal(false); return true; }
+      return false;
+    });
+  }, [showFilesModal, confirmModal]);
+
+  useEffect(() => {
     const unsub = initGoogleAuth(
       (profile, token) => {
         setGoogleUser(profile);
@@ -117,7 +131,7 @@ export const GoogleDriveSyncPanel: React.FC<GoogleDriveSyncPanelProps> = ({
     setLoadingList(true);
     setStatusMessage(null);
     try {
-      const res = await listDriveBackups(targetFolder);
+      const res = await withDriveTimeout(listDriveBackups(targetFolder), 15_000, 'Tải danh sách Google Drive');
       setFiles(res.files);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Lỗi tải danh sách file Google Drive';
@@ -135,7 +149,7 @@ export const GoogleDriveSyncPanel: React.FC<GoogleDriveSyncPanelProps> = ({
     setSigningIn(true);
     setStatusMessage(null);
     try {
-      const res = await googleSignIn();
+      const res = await withDriveTimeout(googleSignIn(), 60_000, 'Đăng nhập Google');
       setGoogleUser(res.user);
       setSavedProfile(res.profile);
       const hasDriveToken = Boolean(res.accessToken || getGoogleAccessToken());
@@ -161,23 +175,27 @@ export const GoogleDriveSyncPanel: React.FC<GoogleDriveSyncPanelProps> = ({
   };
 
   const handleSignOut = async () => {
-    await googleSignOut();
-    setGoogleUser(null);
-    setSavedProfile(null);
-    setNeedsAuth(true);
-    setFiles([]);
-    onSignedOutProfile?.();
-    setStatusMessage({ kind: 'ok', text: 'Đã ngắt kết nối Google Drive.' });
+    try {
+      await withDriveTimeout(googleSignOut(), 10_000, 'Đăng xuất Google');
+      setGoogleUser(null);
+      setSavedProfile(null);
+      setNeedsAuth(true);
+      setFiles([]);
+      onSignedOutProfile?.();
+      setStatusMessage({ kind: 'ok', text: 'Đã ngắt kết nối Google Drive.' });
+    } catch (error) {
+      setStatusMessage({ kind: 'err', text: error instanceof Error ? error.message : 'Không đăng xuất được Google Drive.' });
+    }
   };
 
   const handleUploadNew = async () => {
     setBusyAction('upload');
     setStatusMessage(null);
     try {
-      const result = await uploadBackupToDrive({
+      const result = await withDriveTimeout(uploadBackupToDrive({
         folderName,
         format: uploadFormat,
-      });
+      }), 25_000, 'Tải backup lên Google Drive');
       setStatusMessage({
         kind: 'ok',
         text: `Đã tải lên "${result.file.name}" vào thư mục "${result.folderName}" trên Google Drive.`,
@@ -200,7 +218,7 @@ export const GoogleDriveSyncPanel: React.FC<GoogleDriveSyncPanelProps> = ({
     setBusyAction(`prep-${file.id}`);
     setStatusMessage(null);
     try {
-      const preview = await fetchDriveBackupPayload(file.id);
+      const preview = await withDriveTimeout(fetchDriveBackupPayload(file.id), 18_000, 'Đọc file backup Drive');
       setConfirmModal({ type: 'restore', file, preview });
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Không đọc được file sao lưu';
@@ -227,11 +245,11 @@ export const GoogleDriveSyncPanel: React.FC<GoogleDriveSyncPanelProps> = ({
           text: `Đã khôi phục thành công từ "${action.file.name}" (${applied.orders.length} đơn, ${applied.customers.length} khách, ${applied.inventory.length} máy).`,
         });
       } else if (action.type === 'overwrite') {
-        const res = await uploadBackupToDrive({
+        const res = await withDriveTimeout(uploadBackupToDrive({
           folderName,
           format: action.format,
           overwriteFileId: action.file.id,
-        });
+        }), 25_000, 'Ghi đè backup Google Drive');
         setStatusMessage({
           kind: 'ok',
           text: `Đã cập nhật đè file "${res.file.name}" trên Google Drive.`,
@@ -242,7 +260,7 @@ export const GoogleDriveSyncPanel: React.FC<GoogleDriveSyncPanelProps> = ({
         });
         await refreshFiles(folderName);
       } else if (action.type === 'delete') {
-        await deleteDriveBackup(action.file.id);
+        await withDriveTimeout(deleteDriveBackup(action.file.id), 15_000, 'Xóa backup Google Drive');
         setStatusMessage({
           kind: 'ok',
           text: `Đã xóa file "${action.file.name}" khỏi Google Drive.`,
@@ -337,12 +355,14 @@ export const GoogleDriveSyncPanel: React.FC<GoogleDriveSyncPanelProps> = ({
               setBusyAction('smart-backup');
               try {
                 if (onRunSmartBackupNow) {
-                  await onRunSmartBackupNow();
+                  await withDriveTimeout(onRunSmartBackupNow(), 25_000, 'Sao lưu tự động');
                 }
                 setLocalFiles(getLocalBackupFiles());
                 if (getGoogleAccessToken()) {
                   await refreshFiles(folderName);
                 }
+              } catch (error) {
+                setStatusMessage({ kind: 'err', text: error instanceof Error ? error.message : 'Sao lưu thất bại.' });
               } finally {
                 setBusyAction(null);
               }

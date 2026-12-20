@@ -131,6 +131,8 @@ export interface MonitoredApp {
   appKey?: string;
   componentName?: string;
   userHandleKey?: string;
+  notificationTag?: string;
+  lastSeenAt?: number;
   packageName: string;
   name: string;
   category: 'social' | 'bank' | 'system' | 'business' | 'delivery' | 'weather' | 'calendar' | 'alarm';
@@ -144,11 +146,16 @@ export interface MonitoredApp {
 export interface NotificationItem {
   id: string;
   packageName: string;
+  profileId?: string;
+  notificationTag?: string;
   appName: string;
   sender: string;
   message: string;
   timestamp: string;
   readAloud: boolean;
+  depositDetected?: boolean;
+  depositAmount?: number;
+  depositDedupKey?: string;
 }
 
 export interface NotificationLogEntry {
@@ -162,6 +169,11 @@ export interface NotificationLogEntry {
   sender?: string;
   message?: string;
   readAt?: string;
+  profileId?: string;
+  notificationTag?: string;
+  depositDetected?: boolean;
+  depositAmount?: number;
+  depositDedupKey?: string;
 }
 
 export interface AssistantPlaceCard {

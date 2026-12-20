@@ -1,4 +1,5 @@
 import { isNativeAndroid } from './capacitorBridge';
+import { getNetworkGuardStatus } from '../services/networkGuard';
 
 export interface GeocodedPoint {
   lat: number;
@@ -177,7 +178,7 @@ export async function osmReverseGeocode(lat: number, lon: number): Promise<strin
   const coordFallback = `${lat.toFixed(5)}, ${lon.toFixed(5)}`;
   const cacheKey = `reverse:${lat.toFixed(4)}:${lon.toFixed(4)}`;
   const cachedAddress = readOsmCache<string>(cacheKey, 30 * 24 * 60 * 60 * 1000);
-  if (typeof navigator !== 'undefined' && !navigator.onLine && cachedAddress) return cachedAddress;
+  if (getNetworkGuardStatus() === 'offline' && cachedAddress) return cachedAddress;
   if (!isNativeAndroid() && typeof window !== 'undefined' && window.location.protocol.startsWith('http')) {
     try {
       const resp = await fetch(`/api/osm/geocode?lat=${lat}&lon=${lon}`, {
@@ -220,7 +221,7 @@ export async function osmGeocodeAddress(address: string): Promise<GeocodedPoint 
   if (!clean) return null;
   const cacheKey = `geocode:${stripAccentsLower(clean)}`;
   const cachedPoint = readOsmCache<GeocodedPoint>(cacheKey, 30 * 24 * 60 * 60 * 1000);
-  if (typeof navigator !== 'undefined' && !navigator.onLine && cachedPoint) return { ...cachedPoint, fromCache: true };
+  if (getNetworkGuardStatus() === 'offline' && cachedPoint) return { ...cachedPoint, fromCache: true };
 
   // Check if input is already raw "lat, lon"
   const coordMatch = clean.match(/^(-?\d{1,3}(?:\.\d+)?)\s*,\s*(-?\d{1,3}(?:\.\d+)?)$/);
@@ -320,7 +321,7 @@ export async function osmCalculateRoute(
     profile === 'bike' ? 'cycling' : profile === 'foot' ? 'walking' : 'driving';
   const routeCacheKey = `route:${profile}:${fromLat.toFixed(5)},${fromLon.toFixed(5)}>${toLat.toFixed(5)},${toLon.toFixed(5)}`;
   const cachedRoute = readOsmCache<OsmRouteResult>(routeCacheKey, 7 * 24 * 60 * 60 * 1000);
-  if (typeof navigator !== 'undefined' && !navigator.onLine && cachedRoute) return { ...cachedRoute, fromCache: true };
+  if (getNetworkGuardStatus() === 'offline' && cachedRoute) return { ...cachedRoute, fromCache: true };
 
   if (!isNativeAndroid() && typeof window !== 'undefined' && window.location.protocol.startsWith('http')) {
     try {

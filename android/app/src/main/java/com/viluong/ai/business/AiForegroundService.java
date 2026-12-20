@@ -99,6 +99,9 @@ public class AiForegroundService extends Service implements SensorEventListener 
     private static volatile boolean audioRecordHealthy = false;
     private static volatile String lastAudioRecordError = "";
     private static volatile long lastWakeTriggerAtMs = 0L;
+    // Global debounce protects against duplicate callbacks from KWS and platform recognition.
+    private static volatile long lastWakeAcceptedAtMs = 0L;
+    private static final long WAKE_ACCEPT_DEBOUNCE_MS = 4500L;
     private static volatile String lastWakeTranscript = "";
     private static volatile long audioRecordReadSuccessCount = 0L;
     private static volatile long audioRecordZeroReadCount = 0L;
@@ -1452,7 +1455,7 @@ public class AiForegroundService extends Service implements SensorEventListener 
             } else {
                 AdaptiveVoiceDiagnosticProbe.recordTransition(
                     AdaptiveVoiceDiagnosticProbe.MODE_NOISE_GATE_FALLBACK,
-                    "KWS offline chưa khả dụng (" + kwsEngine.getStatusReason() + ") → chuyển sang Pre-VAD Noise Gate."
+                    "KWS offline chưa khả dụng (" + kwsEngine.getStatusReason() + "). Noise gate chỉ đo mức âm thanh, không tự mở SpeechRecognizer để tránh gọi nhầm từ nhạc/TV."
                 );
             }
 
@@ -1530,9 +1533,12 @@ public class AiForegroundService extends Service implements SensorEventListener 
                                         ViLuongBridgePlugin.emitAmbientDbLevel(db, currentLocked);
                                     }
                                 } else if (hotFrames >= 8) {
+                                    // A loud RMS/noise event is NOT a wake word. In the old
+                                    // fallback this opened Android SpeechRecognizer for music,
+                                    // TV and ordinary speech, producing repeated false wake UI.
+                                    // Fail closed when the local Vietnamese KWS model is absent;
+                                    // expose the model error in diagnostics instead of guessing.
                                     ViLuongBridgePlugin.emitAmbientDbLevel(db, currentLocked);
-                                    triggeredVoiceGate = true;
-                                    break;
                                 }
                             } else {
                                 hotFrames = 0;
@@ -1603,20 +1609,13 @@ public class AiForegroundService extends Service implements SensorEventListener 
                     coordinator.setWakeAudioRecordActive(false);
                 }
 
-                if (triggeredVoiceGate && monitoringAudio && isWakeWordListeningActive()) {
-                    if (!kwsMatchedTranscript.isEmpty()) {
-                        wakeCheckInProgress = false;
-                        onNativeWakeWordConfirmed(kwsMatchedRemainder);
-                    } else {
-                        runWakeWordRecognitionWindow();
-                        while (monitoringAudio && wakeCheckInProgress) {
-                            try {
-                                Thread.sleep(120);
-                            } catch (InterruptedException ignored) {
-                                break;
-                            }
-                        }
-                    }
+                // Only a final, exact offline KWS match may enter the wake flow.
+                // Platform SpeechRecognizer is reserved for the explicit command-listening
+                // session after a wake word; it must never be launched by a volume threshold.
+                if (triggeredVoiceGate && !kwsMatchedTranscript.isEmpty()
+                    && monitoringAudio && isWakeWordListeningActive()) {
+                    wakeCheckInProgress = false;
+                    onNativeWakeWordConfirmed(kwsMatchedRemainder);
                 }
             }
             monitoringAudio = false;
@@ -1670,6 +1669,12 @@ public class AiForegroundService extends Service implements SensorEventListener 
         if (!assistantMasterEnabled || !wakeWordMasterEnabled || micManuallyPaused || inPocketPaused) return;
         boolean locked = isDeviceLocked();
         if (locked && !lockScreenAssistantEnabled) return;
+        final long acceptedAt = System.currentTimeMillis();
+        if (wakeListenerPaused || acceptedAt - lastWakeAcceptedAtMs < WAKE_ACCEPT_DEBOUNCE_MS) {
+            Log.i(TAG, "Dropped duplicate/echo wake callback inside debounce window");
+            return;
+        }
+        lastWakeAcceptedAtMs = acceptedAt;
         final String cleanRem = remainder != null ? remainder.trim() : "";
 
         // Acknowledge every genuine wake phrase before reopening the microphone.

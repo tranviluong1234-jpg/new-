@@ -31,6 +31,7 @@ import { LiquidCheckbox, LiquidToggle } from './LiquidControls';
 type InstalledAppRowProps = {
   app: MonitoredApp;
   failedIcon: boolean;
+  iconPending: boolean;
   onToggle: (appKey: string) => void;
   onIconError: (appKey: string) => void;
 };
@@ -38,31 +39,42 @@ type InstalledAppRowProps = {
 const InstalledAppPickerRow = React.memo(function InstalledAppPickerRow({
   app,
   failedIcon,
+  iconPending,
   onToggle,
   onIconError,
 }: InstalledAppRowProps) {
   const packageName = String(app.packageName || '');
   const appKey = String(app.appKey || `${app.profileId || 'current'}:${packageName}:${app.componentName || packageName}`);
   const appName = String(app.name || packageName || 'Ứng dụng không tên');
+  const iconSource = failedIcon ? undefined : (app.iconBase64 || app.fallbackIconBase64);
+  const hasAnyIconPayload = Boolean(app.iconBase64 || app.fallbackIconBase64);
   return (
     <div className="app-card-muted p-3 flex items-center gap-3">
-      {(failedIcon ? app.fallbackIconBase64 : (app.iconBase64 || app.fallbackIconBase64)) ? (
+      {iconSource ? (
         <img
-          src={failedIcon ? app.fallbackIconBase64 : (app.iconBase64 || app.fallbackIconBase64)}
+          src={iconSource}
           alt={appName}
-          onError={() => onIconError(appKey)}
+          onError={(event) => {
+            const fallback = app.fallbackIconBase64;
+            if (fallback && event.currentTarget.src !== fallback) event.currentTarget.src = fallback;
+            else onIconError(appKey);
+          }}
           loading="lazy"
           className="w-8 h-8 rounded-xl object-cover shrink-0 border border-white/70 bg-white/80"
         />
+      ) : iconPending ? (
+        <div aria-label={`Đang tải icon ${appName}`} className="w-8 h-8 rounded-xl shrink-0 border border-white/60 bg-slate-200/50 dark:bg-slate-700/50 animate-pulse" />
+      ) : hasAnyIconPayload ? (
+        <div aria-label={`Icon ${appName} không tải được`} className="w-8 h-8 rounded-xl shrink-0 border border-white/70 bg-slate-200/80 dark:bg-slate-700/80 flex items-center justify-center text-xs font-black text-slate-600 dark:text-slate-200">{appName.slice(0, 1).toLocaleUpperCase()}</div>
       ) : (
-        <div className="w-8 h-8 rounded-xl shrink-0 border border-white/70 bg-slate-200/80 dark:bg-slate-700/80 flex items-center justify-center text-[10px] font-black text-slate-600 dark:text-slate-200">APP</div>
+        <div aria-label={`Ứng dụng ${appName} chưa có icon`} className="w-8 h-8 rounded-xl shrink-0 border border-white/70 bg-slate-200/80 dark:bg-slate-700/80 flex items-center justify-center text-[10px] font-black text-slate-600 dark:text-slate-200">APP</div>
       )}
       <div className="flex-1 min-w-0">
         <LiquidCheckbox
           checked={Boolean(app.selected)}
           onChange={() => onToggle(appKey)}
           label={`${appName}${app.isSystem ? ' (Hệ thống)' : ''}`}
-          sublabel={`${packageName}${app.profileLabel ? ` · ${app.profileLabel}` : ''}`}
+          sublabel={`${packageName}${app.profileLabel ? ` · ${app.profileLabel}` : ''}${app.notificationTag ? ` · tag: ${app.notificationTag}` : ''}`}
         />
       </div>
     </div>
@@ -123,6 +135,7 @@ export const TabNotifications: React.FC<TabNotificationsProps> = ({
     () => audioTaskManager.getSnapshot().notificationPaused
   );
   const [failedIconPkgs, setFailedIconPkgs] = useState<Record<string, boolean>>({});
+  const [nativeAppsHydrated, setNativeAppsHydrated] = useState(() => !isNativeAndroid());
   const [visibleAppLimit, setVisibleAppLimit] = useState(60);
   const scanRequestRef = useRef(0);
   const requestingPermissionRef = useRef(false);
@@ -134,9 +147,13 @@ export const TabNotifications: React.FC<TabNotificationsProps> = ({
 
   const selectedApps = apps.filter((a) => a.installed && a.selected);
   const selectedPackageSet = new Set(selectedApps.map((a) => a.packageName));
-  const visibleNotifications = notifications.filter(
-    (n) => selectedPackageSet.has(n.packageName) && !n.readAloud
-  );
+  const selectedProfilePackageSet = new Set(selectedApps.map((a) => a.userHandleKey || `${a.profileId || 'current'}:${a.packageName}`));
+  const visibleNotifications = notifications.filter((n) => {
+    const isSelected = n.profileId != null
+      ? selectedProfilePackageSet.has(`${n.profileId}:${n.packageName}`)
+      : selectedPackageSet.has(n.packageName);
+    return isSelected && !n.readAloud;
+  });
 
   useEffect(() => {
     setGpsPermanentlyDenied(Boolean(settings.permissions.gpsPermanentlyDenied));
@@ -172,7 +189,10 @@ export const TabNotifications: React.FC<TabNotificationsProps> = ({
   useEffect(() => {
     if (!isNativeAndroid() || reconciledNativeAppsRef.current) return;
     const bridge = getBridge();
-    if (!bridge?.getInstalledApps) return;
+    if (!bridge?.getInstalledApps) {
+      setNativeAppsHydrated(true);
+      return;
+    }
     reconciledNativeAppsRef.current = true;
 
     void bridge
@@ -197,7 +217,8 @@ export const TabNotifications: React.FC<TabNotificationsProps> = ({
           onUpdateApps(reconciled);
         }
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => setNativeAppsHydrated(true));
   }, [onUpdateApps]);
 
   const syncRealPermissionStatuses = useCallback(async () => {
@@ -782,21 +803,33 @@ export const TabNotifications: React.FC<TabNotificationsProps> = ({
                 className="app-card-muted px-3.5 py-2.5 flex items-center justify-between gap-2"
               >
                 <div className="flex items-center gap-2.5 min-w-0">
-                  {(failedIconPkgs[app.appKey || `${app.profileId || 'current'}:${app.packageName}:${app.componentName || app.packageName}`] ? app.fallbackIconBase64 : (app.iconBase64 || app.fallbackIconBase64)) ? (
-                    <img
-                      src={failedIconPkgs[app.appKey || `${app.profileId || 'current'}:${app.packageName}:${app.componentName || app.packageName}`] ? app.fallbackIconBase64 : (app.iconBase64 || app.fallbackIconBase64)}
-                      alt={app.name}
-                      onError={() =>
-                        setFailedIconPkgs((prev) => ({ ...prev, [app.appKey || `${app.profileId || 'current'}:${app.packageName}:${app.componentName || app.packageName}`]: true }))
-                      }
-                      className="w-7 h-7 rounded-lg object-cover shrink-0 border border-white/60 bg-white/80"
-                    />
-                  ) : (
-                    <div className="w-7 h-7 rounded-lg border border-white/70 bg-slate-200/80 dark:bg-slate-700/80 flex items-center justify-center text-[10px] font-black text-slate-600 dark:text-slate-200">APP</div>
-                  )}
+                  {(() => {
+                    const appKey = app.appKey || `${app.profileId || 'current'}:${app.packageName}:${app.componentName || app.packageName}`;
+                    const hasAnyIconPayload = Boolean(app.iconBase64 || app.fallbackIconBase64);
+                    const iconSource = failedIconPkgs[appKey] ? undefined : (app.iconBase64 || app.fallbackIconBase64);
+                    if (iconSource) {
+                      return <img
+                        src={iconSource}
+                        alt={app.name}
+                        onError={(event) => {
+                          const fallback = app.fallbackIconBase64;
+                          if (fallback && event.currentTarget.src !== fallback) event.currentTarget.src = fallback;
+                          else setFailedIconPkgs((prev) => (prev[appKey] ? prev : { ...prev, [appKey]: true }));
+                        }}
+                        className="w-7 h-7 rounded-lg object-cover shrink-0 border border-white/60 bg-white/80"
+                      />;
+                    }
+                    if (!nativeAppsHydrated) {
+                      return <div aria-label={`Đang tải icon ${app.name}`} className="w-7 h-7 rounded-lg border border-white/60 bg-slate-200/50 dark:bg-slate-700/50 animate-pulse" />;
+                    }
+                    if (hasAnyIconPayload) {
+                      return <div aria-label={`Icon ${app.name} không tải được`} className="w-7 h-7 rounded-lg border border-white/70 bg-slate-200/80 dark:bg-slate-700/80 flex items-center justify-center text-xs font-black text-slate-600 dark:text-slate-200">{String(app.name || app.packageName).slice(0, 1).toLocaleUpperCase()}</div>;
+                    }
+                    return <div aria-label={`Ứng dụng ${app.name} chưa có icon`} className="w-7 h-7 rounded-lg border border-white/70 bg-slate-200/80 dark:bg-slate-700/80 flex items-center justify-center text-[10px] font-black text-slate-600 dark:text-slate-200">APP</div>;
+                  })()}
                   <div className="min-w-0">
                     <p className="text-sm font-bold truncate">{app.name}</p>
-                    <p className="text-[11px] font-mono app-text-muted truncate">{app.packageName}{app.profileLabel ? ` · ${app.profileLabel}` : ''}</p>
+                    <p className="text-[11px] font-mono app-text-muted truncate">{app.packageName}{app.profileLabel ? ` · ${app.profileLabel}` : ''}{app.notificationTag ? ` · tag: ${app.notificationTag}` : ''}</p>
                   </div>
                 </div>
                 <span className="text-xs font-bold text-emerald-600 dark:text-emerald-300 shrink-0">
@@ -1139,6 +1172,7 @@ export const TabNotifications: React.FC<TabNotificationsProps> = ({
                     key={app.appKey || `${app.profileId || 'current'}:${app.packageName}:${app.componentName || app.packageName}`}
                     app={app}
                     failedIcon={Boolean(failedIconPkgs[app.appKey || `${app.profileId || 'current'}:${app.packageName}:${app.componentName || app.packageName}`])}
+                    iconPending={!nativeAppsHydrated}
                     onToggle={handleToggleDraftApp}
                     onIconError={handleIconError}
                   />

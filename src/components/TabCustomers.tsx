@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { CalendarReminderRecord, Customer, GoogleUserProfile, Order } from '../types/app';
 import { stripAccentsLower } from '../utils/assistantEngine';
 import { registerBackModalHandler } from '../utils/backNavigation';
+import { withActionTimeout } from '../utils/asyncActionGuard';
 import { formatVND, normalizeVNPhone, normalizeVNPhoneInput, normalizeVietnameseAddress, normalizeVietnamesePersonName } from '../utils/format';
 import { buildGoogleCalendarPrefillUrl } from '../services/googleCalendar';
 import { nativeCallPhone, nativeOpenZalo, nativePickContactPhone } from '../utils/capacitorBridge';
@@ -19,6 +20,10 @@ export interface CustomerCalendarSyncActionResult {
   needsConfirmCount: number;
   message: string;
 }
+
+
+const withCustomerSyncTimeout = <T,>(promise: Promise<T>, timeoutMs = 15_000, label = 'Đồng bộ khách hàng'): Promise<T> =>
+  withActionTimeout(promise, timeoutMs, label);
 
 interface TabCustomersProps {
   customers: Customer[];
@@ -262,7 +267,7 @@ export const TabCustomers: React.FC<TabCustomersProps> = ({
     setSyncBusy(true);
     setSyncFeedback('');
     try {
-      const res = await onSyncCustomerCalendar(calendarTarget, { allowPatchExisting });
+      const res = await withCustomerSyncTimeout(onSyncCustomerCalendar(calendarTarget, { allowPatchExisting }), 20_000, 'Đồng bộ Google Lịch');
       setSyncFeedback(res.message);
       if (res.needsConfirmCount > 0 && !allowPatchExisting) {
         setConfirmPatchPending(true);
@@ -272,6 +277,8 @@ export const TabCustomers: React.FC<TabCustomersProps> = ({
       if (res.ok && res.syncedCount > 0) {
         onSpeakAction(res.message);
       }
+    } catch (error) {
+      setSyncFeedback(error instanceof Error ? error.message : 'Không đồng bộ được lịch khách hàng.');
     } finally {
       setSyncBusy(false);
     }
@@ -282,7 +289,7 @@ export const TabCustomers: React.FC<TabCustomersProps> = ({
     setSyncBusy(true);
     setSyncFeedback('');
     try {
-      const res = await onSignInAndSyncCustomer(calendarTarget);
+      const res = await withCustomerSyncTimeout(onSignInAndSyncCustomer(calendarTarget), 30_000, 'Đăng nhập và đồng bộ Google Lịch');
       setSyncFeedback(res.message);
       if (res.needsConfirmCount > 0) {
         setConfirmPatchPending(true);
@@ -290,6 +297,8 @@ export const TabCustomers: React.FC<TabCustomersProps> = ({
       if (res.ok) {
         onSpeakAction(res.message);
       }
+    } catch (error) {
+      setSyncFeedback(error instanceof Error ? error.message : 'Không đăng nhập hoặc đồng bộ được lịch khách hàng.');
     } finally {
       setSyncBusy(false);
     }
@@ -320,7 +329,7 @@ export const TabCustomers: React.FC<TabCustomersProps> = ({
           setContactSyncSummary('');
           setContactSyncDetails([]);
           try {
-            const result = await onSyncAllContacts();
+            const result = await withCustomerSyncTimeout(onSyncAllContacts(), 30_000, 'Đồng bộ danh bạ');
             const prefix = result.permissionDenied ? 'Chưa đồng bộ được vì thiếu quyền danh bạ. ' : 'Đồng bộ hoàn tất. ';
             setContactSyncSummary(`${prefix}Thêm ${result.added}, cập nhật ${result.updated}, lỗi ${result.failed}, bỏ qua ${result.skipped}.`);
             setContactSyncDetails(result.errors || []);
@@ -801,12 +810,14 @@ export const TabCustomers: React.FC<TabCustomersProps> = ({
                                 onClick={async () => {
                                   setSyncBusy(true);
                                   try {
-                                    const res = await onSyncSingleReminder(
+                                    const res = await withCustomerSyncTimeout(onSyncSingleReminder(
                                       rem,
                                       Boolean(rem.googleEventId)
-                                    );
+                                    ), 20_000, 'Đồng bộ lịch hẹn');
                                     setSyncFeedback(res.message);
                                     if (res.ok) onSpeakAction(res.message);
+                                  } catch (error) {
+                                    setSyncFeedback(error instanceof Error ? error.message : 'Đồng bộ lịch hẹn thất bại.');
                                   } finally {
                                     setSyncBusy(false);
                                   }

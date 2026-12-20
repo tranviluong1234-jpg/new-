@@ -45,6 +45,7 @@ import {
 } from '../services/mediaPlayerStore';
 import { openMediaExternalOption } from '../services/mediaSearchService';
 import { lookupPlacesPublic } from '../services/publicWebLookup';
+import { withActionTimeout } from '../utils/asyncActionGuard';
 import { bestAvailableYouTubeQuality, loadMediaQualityPreference, MediaQualityMode, qualityLabel, saveMediaQualityPreference, VIDEO_QUALITY_OPTIONS, youtubeQualityForMode } from '../services/mediaQuality';
 import { registerFullscreenPlayerCloser, showFloatingToast } from '../services/toastBus';
 import { openDeepLink } from '../utils/assistantEngine';
@@ -114,6 +115,7 @@ export const TabWeb: React.FC<TabWebProps> = ({
   const [placeRetrying, setPlaceRetrying] = useState(false);
   const [videoFullscreen, setVideoFullscreen] = useState(false);
   const [videoFitMode, setVideoFitMode] = useState<'contain' | 'cover'>('contain');
+  const [videoCoverScale, setVideoCoverScale] = useState(1);
   const [videoOrientationMode, setVideoOrientationMode] = useState<'landscape' | 'auto'>('landscape');
   const [videoHud, setVideoHud] = useState<{ text: string; kind: 'seek' | 'brightness' | 'volume'; value?: number } | null>(null);
   const [videoBrightness, setVideoBrightness] = useState(100);
@@ -428,6 +430,35 @@ export const TabWeb: React.FC<TabWebProps> = ({
     if (!videoFullscreen || !playerState.video.isPlaying) return;
     resetVideoControlsTimer();
   }, [videoFullscreen, playerState.video.isPlaying]);
+
+  // Calculate the exact zoom needed to cover the fullscreen viewport while
+  // keeping the source's 16:9 ratio; avoid a hard-coded scale that leaves bars.
+  useEffect(() => {
+    if (!videoFullscreen || videoFitMode !== 'cover') {
+      setVideoCoverScale(1);
+      return;
+    }
+    const host = videoYtHostRef.current;
+    const frame = host?.parentElement;
+    if (!frame) return;
+    const updateCoverScale = () => {
+      const rect = frame.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const viewportRatio = rect.width / rect.height;
+      const sourceRatio = 16 / 9;
+      setVideoCoverScale(Math.max(viewportRatio / sourceRatio, sourceRatio / viewportRatio, 1));
+    };
+    updateCoverScale();
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateCoverScale) : null;
+    observer?.observe(frame);
+    window.addEventListener('resize', updateCoverScale, { passive: true });
+    window.addEventListener('orientationchange', updateCoverScale, { passive: true });
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', updateCoverScale);
+      window.removeEventListener('orientationchange', updateCoverScale);
+    };
+  }, [videoFullscreen, videoFitMode]);
 
   // Immersive system UI and screen brightness are restored when the player exits.
   useEffect(() => {
@@ -1058,8 +1089,8 @@ export const TabWeb: React.FC<TabWebProps> = ({
       {videoPortalHost && (showMediaPlayer || videoFullscreen) && (videoTrack || videoFullscreen) ? createPortal(
         <section
           aria-label="Trình xem video"
-          className={videoFullscreen ? 'fixed inset-0 z-[2147483000] m-0 block h-[100dvh] min-h-[100dvh] w-screen max-w-none overflow-hidden rounded-none border-0 bg-black p-0 pointer-events-auto' : 'app-card p-4 space-y-3.5 border border-purple-300/60'}
-          style={videoFullscreen ? { position: 'fixed', inset: 0, width: '100vw', height: '100dvh', minHeight: '100dvh', maxWidth: 'none', margin: 0, padding: 0, border: 0, borderRadius: 0, background: '#000', zIndex: 2147483000, overflow: 'hidden', pointerEvents: 'auto', transform: 'none', filter: 'none', display: 'block' } : undefined}
+          className={videoFullscreen ? 'fixed inset-0 z-[2147483000] m-0 block h-[100dvh] min-h-[100dvh] w-[100vw] max-w-none overflow-hidden rounded-none border-0 bg-black p-0 pointer-events-auto' : 'app-card p-4 space-y-3.5 border border-purple-300/60'}
+          style={videoFullscreen ? { position: 'fixed', inset: 0, width: '100vw', height: '100dvh', minWidth: '100vw', minHeight: '100dvh', maxWidth: 'none', maxHeight: '100dvh', margin: 0, padding: 0, border: 0, borderRadius: 0, background: '#000', zIndex: 2147483000, overflow: 'hidden', pointerEvents: 'auto', transform: 'none', filter: 'none', display: 'block', boxSizing: 'border-box' } : undefined}
         >
           {videoTrack ? (<>
 
@@ -1098,7 +1129,7 @@ export const TabWeb: React.FC<TabWebProps> = ({
             >
               {videoFullscreen && (
                 <div
-                  className={`absolute left-0 right-0 top-0 z-[2147483002] flex flex-col gap-1 bg-gradient-to-b from-black/90 via-black/55 to-transparent px-3 pb-5 pt-[max(12px,env(safe-area-inset-top))] text-white transition-opacity duration-300 ${videoControlsVisible ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'}`}
+                  className={`absolute left-0 right-0 top-0 z-[2147483002] flex flex-col gap-1 px-3 pb-5 pt-3 text-white transition-all duration-300 ${videoControlsVisible ? 'bg-gradient-to-b from-black/90 via-black/55 to-transparent opacity-100 pointer-events-auto' : 'bg-transparent opacity-0 pointer-events-none'}`}
                   onPointerDown={resetVideoControlsTimer}
                 >
                   <div className="flex w-full min-w-0 items-center gap-2 overflow-x-auto overflow-y-hidden overscroll-x-contain [scrollbar-width:none] [-webkit-overflow-scrolling:touch]">
@@ -1106,7 +1137,7 @@ export const TabWeb: React.FC<TabWebProps> = ({
                     <select data-vl-video-quality="true" aria-label="Chất lượng video" value={videoQuality} onChange={(e) => handleVideoQualityChange(e.target.value as MediaQualityMode)} onPointerDown={(e) => { e.stopPropagation(); resetVideoControlsTimer(); }} className="min-h-9 max-w-[112px] shrink-0 rounded-xl border border-white/20 bg-white/15 px-2 py-1.5 text-xs font-bold text-white pointer-events-auto">
                       {VIDEO_QUALITY_OPTIONS.map((option) => <option key={option.value} value={option.value} className="text-slate-900">{option.label}</option>)}
                     </select>
-                    <button type="button" data-vl-video-action="fit" onClick={() => { setVideoFitMode((v) => v === 'contain' ? 'cover' : 'contain'); resetVideoControlsTimer(); }} className="min-h-9 shrink-0 rounded-xl bg-white/15 px-2.5 py-1.5 text-xs font-bold text-white cursor-pointer">{videoFitMode === 'contain' ? 'Lấp đầy' : 'Vừa khung'}</button>
+                    <button type="button" data-vl-video-action="fit" onClick={() => { setVideoFitMode((v) => v === 'contain' ? 'cover' : 'contain'); resetVideoControlsTimer(); }} className="min-h-9 shrink-0 rounded-xl bg-white/15 px-2.5 py-1.5 text-xs font-bold text-white cursor-pointer">{videoFitMode === 'contain' ? 'Phủ kín' : 'Vừa khung'}</button>
                     <button type="button" data-vl-video-action="orientation" onClick={() => { setVideoOrientationMode((v) => v === 'landscape' ? 'auto' : 'landscape'); resetVideoControlsTimer(); }} className="min-h-9 shrink-0 rounded-xl bg-white/15 px-2.5 py-1.5 text-xs font-bold text-white cursor-pointer">{videoOrientationMode === 'landscape' ? 'Xoay ngang' : 'Tự động xoay'}</button>
                     <button type="button" data-vl-video-action="download" onClick={() => { handleVideoDownload(); resetVideoControlsTimer(); }} className="min-h-9 shrink-0 rounded-xl bg-white/15 px-2.5 py-1.5 text-xs font-bold text-white cursor-pointer flex items-center gap-1"><Download className="w-3.5 h-3.5" />Tải về</button>
                     <button type="button" data-vl-video-action="minimize" onClick={() => setVideoFullscreen(false)} className="min-h-9 shrink-0 rounded-xl bg-white/15 px-2.5 py-1.5 text-xs font-bold text-white cursor-pointer">Thu nhỏ</button>
@@ -1122,7 +1153,7 @@ export const TabWeb: React.FC<TabWebProps> = ({
                     : 'w-full h-full'
                 }
               >
-                <div ref={videoYtHostRef} className="w-full h-full overflow-hidden" style={{ transform: videoFitMode === 'cover' ? 'scale(1.2)' : 'none', transformOrigin: 'center center' }} />
+                <div ref={videoYtHostRef} className="w-full h-full overflow-hidden" style={{ width: '100%', height: '100%', transform: videoFitMode === 'cover' ? `scale(${videoCoverScale})` : 'none', transformOrigin: 'center center', transition: 'transform 180ms ease-out' }} />
                 {videoFullscreen && (
                   <>
                   <div data-vl-video-gesture="true" className="absolute inset-0 z-20 touch-none select-none" onTouchStart={handleVideoGestureStart} onTouchMove={handleVideoGestureMove} onTouchEnd={handleVideoGestureEnd} onTouchCancel={() => { gestureRef.current.mode = 'pending'; }}>
@@ -1395,8 +1426,15 @@ export const TabWeb: React.FC<TabWebProps> = ({
                   setPlaceRetrying(true);
                   try {
                     const query = activeEmbed.title.replace(/^Kết quả:\s*/i, '').trim();
-                    const result = await lookupPlacesPublic(query, activeEmbed.gpsCoords);
+                    const result = await withActionTimeout(
+                      () => lookupPlacesPublic(query, activeEmbed.gpsCoords!),
+                      12_000,
+                      'Tìm lại địa điểm'
+                    );
                     onSetActiveEmbed((prev) => prev ? { ...prev, placeCards: result.places, placeError: result.error, externalUrl: result.googleMapsSearchUrl } : prev);
+                  } catch (error) {
+                    const message = error instanceof Error ? error.message : 'Không tìm lại được địa điểm.';
+                    onSetActiveEmbed((prev) => prev ? { ...prev, placeError: message } : prev);
                   } finally { setPlaceRetrying(false); }
                 }} className="btn-glass-secondary min-h-[34px] px-3 text-xs font-bold disabled:opacity-50">
                   {placeRetrying ? 'Đang thử lại…' : 'Thử lại'}

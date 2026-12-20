@@ -41,7 +41,7 @@ import java.util.concurrent.atomic.AtomicLong;
 public final class AudioCoordinator implements TextToSpeech.OnInitListener {
     private static final String TAG = "AudioCoordinator";
     private static final String DIAG_TAG = "ViLuongMicDiag";
-    private static final long POST_TTS_ECHO_COOLDOWN_MS = 700L;
+    private static final long POST_TTS_ECHO_COOLDOWN_MS = 1800L;
     private static final long POST_CALL_MIC_REARM_MS = 800L;
     private static final long JS_TTS_WATCHDOG_MS = 28000L;
     private static final long COMMAND_WATCHDOG_MS = 18000L;
@@ -95,19 +95,25 @@ public final class AudioCoordinator implements TextToSpeech.OnInitListener {
         final boolean isGroupStart;
         final boolean isGroupEnd;
         final Runnable onFinished;
+        final String languageTag;
         int retryCount = 0;
 
         SpeechItem(TtsChannel channel, String text) {
-            this(channel, text, null, true, true, null);
+            this(channel, text, null, true, true, null, "vi-VN");
         }
 
         SpeechItem(TtsChannel channel, String text, String groupToken, boolean isGroupStart, boolean isGroupEnd, Runnable onFinished) {
+            this(channel, text, groupToken, isGroupStart, isGroupEnd, onFinished, "vi-VN");
+        }
+
+        SpeechItem(TtsChannel channel, String text, String groupToken, boolean isGroupStart, boolean isGroupEnd, Runnable onFinished, String languageTag) {
             this.channel = channel;
             this.text = text;
             this.groupToken = groupToken;
             this.isGroupStart = isGroupStart;
             this.isGroupEnd = isGroupEnd;
             this.onFinished = onFinished;
+            this.languageTag = languageTag == null || languageTag.trim().isEmpty() ? "vi-VN" : languageTag.trim();
         }
     }
 
@@ -749,13 +755,15 @@ public final class AudioCoordinator implements TextToSpeech.OnInitListener {
                             for (Voice v : sorted) {
                                 if (v == null || v.getName() == null) continue;
                                 boolean isVi = isVietnameseLocale(v.getLocale());
-                                if (!isVi && voicesArr.length() >= 40) continue;
+                                boolean isYue = isCantoneseLocale(v.getLocale());
+                                if (!isVi && !isYue && voicesArr.length() >= 40) continue;
                                 JSONObject vObj = new JSONObject();
                                 vObj.put("name", v.getName());
                                 vObj.put("locale", v.getLocale() != null ? v.getLocale().toLanguageTag() : "");
                                 vObj.put("quality", v.getQuality());
                                 vObj.put("networkRequired", v.isNetworkConnectionRequired());
                                 vObj.put("isVietnamese", isVi);
+                                vObj.put("isCantonese", isCantoneseLocale(v.getLocale()));
                                 voicesArr.put(vObj);
                             }
                         }
@@ -781,10 +789,47 @@ public final class AudioCoordinator implements TextToSpeech.OnInitListener {
         return out;
     }
 
+    private static boolean isCantoneseLocale(Locale locale) {
+        if (locale == null) return false;
+        String tag = locale.toLanguageTag().toLowerCase(Locale.ROOT);
+        return tag.startsWith("yue") || ("zh".equals(locale.getLanguage())
+            && "HK".equalsIgnoreCase(locale.getCountry()));
+    }
+
     private static boolean isVietnameseLocale(Locale locale) {
         if (locale == null) return false;
         String lang = locale.getLanguage();
         return lang != null && lang.toLowerCase(Locale.ROOT).startsWith("vi");
+    }
+
+    private Voice findBestVoiceForLanguage(TextToSpeech engine, String language, String country) {
+        if (engine == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP) return null;
+        try {
+            Set<Voice> voices = engine.getVoices();
+            if (voices == null) return null;
+            List<Voice> matches = new ArrayList<>();
+            for (Voice voice : voices) {
+                if (voice == null || voice.getLocale() == null) continue;
+                Locale locale = voice.getLocale();
+                boolean languageMatch = language.equalsIgnoreCase(locale.getLanguage());
+                boolean regionMatch = country == null || country.equalsIgnoreCase(locale.getCountry());
+                if (languageMatch && regionMatch) matches.add(voice);
+            }
+            if (matches.isEmpty() && "yue".equalsIgnoreCase(language)) {
+                for (Voice voice : voices) {
+                    if (voice != null && isCantoneseLocale(voice.getLocale())) matches.add(voice);
+                }
+            }
+            Collections.sort(matches, (a, b) -> {
+                if (a.isNetworkConnectionRequired() != b.isNetworkConnectionRequired()) {
+                    return a.isNetworkConnectionRequired() ? 1 : -1;
+                }
+                return Integer.compare(b.getQuality(), a.getQuality());
+            });
+            return matches.isEmpty() ? null : matches.get(0);
+        } catch (Exception ignored) {
+            return null;
+        }
     }
 
     private Voice findMatchingOrBestVietnameseVoice(TextToSpeech engine, String requestedVoiceName, String persona) {
@@ -992,10 +1037,16 @@ public final class AudioCoordinator implements TextToSpeech.OnInitListener {
     }
 
     private void configureTtsEngineOnMain(TextToSpeech engine, TtsChannel channel) {
+        configureTtsEngineOnMain(engine, channel, "vi-VN");
+    }
+
+    private void configureTtsEngineOnMain(TextToSpeech engine, TtsChannel channel, String languageTag) {
         if (engine == null) return;
         try {
             AudioAttributes attrs = new AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_MEDIA)
+                .setUsage(Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                    ? AudioAttributes.USAGE_ASSISTANT
+                    : AudioAttributes.USAGE_MEDIA)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                 .build();
             engine.setAudioAttributes(attrs);
@@ -1004,11 +1055,37 @@ public final class AudioCoordinator implements TextToSpeech.OnInitListener {
 
         ensureTtsConfigLoaded();
         String persona = cachedTtsPersona;
-        Voice chosenVoice = findMatchingOrBestVietnameseVoice(engine, cachedNativeVoiceName, persona);
+        boolean cantonese = languageTag != null && languageTag.toLowerCase(Locale.ROOT).startsWith("yue");
+        Voice chosenVoice = cantonese
+            ? findBestVoiceForLanguage(engine, "yue", "HK")
+            : findMatchingOrBestVietnameseVoice(engine, cachedNativeVoiceName, persona);
         if (chosenVoice != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
             try {
                 engine.setVoice(chosenVoice);
             } catch (Exception ignored) {
+                try {
+                    Locale fallbackLocale = cantonese
+                        ? new Locale.Builder().setLanguage("yue").setRegion("HK").build()
+                        : new Locale("vi", "VN");
+                    int fallbackResult = engine.setLanguage(fallbackLocale);
+                    if (cantonese && (fallbackResult == TextToSpeech.LANG_MISSING_DATA || fallbackResult == TextToSpeech.LANG_NOT_SUPPORTED)) {
+                        engine.setLanguage(new Locale("vi", "VN"));
+                    }
+                } catch (Exception ignoredAgain) {
+                    try { engine.setLanguage(new Locale("vi", "VN")); } catch (Exception ignoredLast) {}
+                }
+            }
+        } else {
+            try {
+                Locale targetLocale = cantonese
+                    ? new Locale.Builder().setLanguage("yue").setRegion("HK").build()
+                    : new Locale("vi", "VN");
+                int languageResult = engine.setLanguage(targetLocale);
+                if (cantonese && (languageResult == TextToSpeech.LANG_MISSING_DATA || languageResult == TextToSpeech.LANG_NOT_SUPPORTED)) {
+                    engine.setLanguage(new Locale("vi", "VN"));
+                }
+            } catch (Exception ignored) {
+                try { engine.setLanguage(new Locale("vi", "VN")); } catch (Exception ignoredAgain) {}
             }
         }
         float pitch = cachedCustomPitch >= 0.6f
@@ -1218,6 +1295,10 @@ public final class AudioCoordinator implements TextToSpeech.OnInitListener {
     }
 
     public void enqueueAssistantSpeech(String text, boolean interruptCurrent, String groupToken, Runnable onFinished) {
+        enqueueAssistantSpeech(text, interruptCurrent, groupToken, onFinished, "vi-VN");
+    }
+
+    public void enqueueAssistantSpeech(String text, boolean interruptCurrent, String groupToken, Runnable onFinished, String languageTag) {
         if (text == null || text.trim().isEmpty()) {
             if (groupToken != null && !groupToken.isEmpty()) {
                 ViLuongBridgePlugin.emitNativeTtsState(false, "assistant", groupToken, "");
@@ -1255,7 +1336,7 @@ public final class AudioCoordinator implements TextToSpeech.OnInitListener {
                 boolean isStart = (i == 0);
                 boolean isEnd = (i == chunks.size() - 1);
                 Runnable cb = isEnd ? onFinished : null;
-                assistantQueue.offer(new SpeechItem(TtsChannel.ASSISTANT, chunks.get(i), effectiveToken, isStart, isEnd, cb));
+                assistantQueue.offer(new SpeechItem(TtsChannel.ASSISTANT, chunks.get(i), effectiveToken, isStart, isEnd, cb, languageTag));
             }
             scheduleDrainSpeechQueue();
         });
@@ -1409,7 +1490,7 @@ public final class AudioCoordinator implements TextToSpeech.OnInitListener {
             return;
         }
 
-        configureTtsEngineOnMain(sharedTts, item.channel);
+        configureTtsEngineOnMain(sharedTts, item.channel, item.languageTag);
         acquireSpeechWakeLock();
 
         String uttId = (item.channel == TtsChannel.ASSISTANT ? "vl_ai_" : "vl_notif_")
@@ -1438,7 +1519,12 @@ public final class AudioCoordinator implements TextToSpeech.OnInitListener {
 
         Bundle params = new Bundle();
         params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, liveVol01);
-        params.putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC);
+        // Keep assistant speech on the accessibility/assistant volume channel where supported;
+        // do not tie speech volume to the user's media volume.
+        params.putInt(TextToSpeech.Engine.KEY_PARAM_STREAM,
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                ? AudioManager.STREAM_ACCESSIBILITY
+                : AudioManager.STREAM_MUSIC);
         params.putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, uttId);
 
         int result = TextToSpeech.ERROR;

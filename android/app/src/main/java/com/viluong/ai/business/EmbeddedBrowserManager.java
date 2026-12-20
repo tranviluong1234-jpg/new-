@@ -103,7 +103,12 @@ public final class EmbeddedBrowserManager {
     private long lastScrollEventAt = 0L;
     private float tabSwipeStartX = 0f;
     private float tabSwipeStartY = 0f;
+    private float tabSwipeLastX = 0f;
+    private long tabSwipeLastAtMs = 0L;
+    private float tabSwipePeakVelocity = 0f;
     private boolean tabSwipeTracking = false;
+    private boolean tabSwipeAxisDecided = false;
+    private boolean tabSwipeAxisLocked = false;
     private boolean tabSwipeDispatched = false;
 
     private EmbeddedBrowserManager() {
@@ -244,25 +249,51 @@ public final class EmbeddedBrowserManager {
             @Override
             public boolean dispatchTouchEvent(MotionEvent event) {
                 final int action = event.getActionMasked();
+                final long now = SystemClock.uptimeMillis();
                 if (action == MotionEvent.ACTION_DOWN) {
                     tabSwipeStartX = event.getX();
                     tabSwipeStartY = event.getY();
+                    tabSwipeLastX = tabSwipeStartX;
+                    tabSwipeLastAtMs = now;
+                    tabSwipePeakVelocity = 0f;
                     tabSwipeTracking = true;
+                    tabSwipeAxisDecided = false;
+                    tabSwipeAxisLocked = false;
                     tabSwipeDispatched = false;
-                    // Reset before the page receives ACTION_DOWN. Top-document touchstart may re-enable;
-                    // touches originating inside cross-origin iframes remain blocked by default.
-                    evaluateJavascript("window.__vlTabSwipeAllowed=false", null);
+                    // Default-block cross-origin/embedded content until the page identifies a safe target.
+                    evaluateJavascript("window.__vlTabSwipeTarget=null;window.__vlTabSwipeBlocked=true", null);
+                } else if (action == MotionEvent.ACTION_MOVE && tabSwipeTracking && !tabSwipeDispatched) {
+                    final float dx = event.getX() - tabSwipeStartX;
+                    final float dy = event.getY() - tabSwipeStartY;
+                    if (!tabSwipeAxisDecided
+                        && Math.max(Math.abs(dx), Math.abs(dy)) >= 10f) {
+                        tabSwipeAxisDecided = true;
+                        tabSwipeAxisLocked = Math.abs(dx) > Math.abs(dy) * 1.25f;
+                    }
+                    if (tabSwipeAxisLocked) {
+                        final float segmentVelocity = Math.abs(event.getX() - tabSwipeLastX)
+                            / Math.max(1L, now - tabSwipeLastAtMs);
+                        tabSwipePeakVelocity = Math.max(tabSwipePeakVelocity, segmentVelocity);
+                    }
+                    tabSwipeLastX = event.getX();
+                    tabSwipeLastAtMs = now;
                 } else if (action == MotionEvent.ACTION_UP && tabSwipeTracking && !tabSwipeDispatched) {
                     final float dx = event.getX() - tabSwipeStartX;
                     final float dy = event.getY() - tabSwipeStartY;
+                    final float finalVelocity = Math.abs(event.getX() - tabSwipeLastX)
+                        / Math.max(1L, now - tabSwipeLastAtMs);
+                    final float velocity = Math.max(tabSwipePeakVelocity, finalVelocity);
                     final int width = Math.max(1, getWidth());
                     final float density = getResources().getDisplayMetrics().density;
                     final float edgeGuard = 24f * density;
-                    if (Math.abs(dx) >= 72f * density && Math.abs(dx) > Math.abs(dy) * 1.35f
+                    final float distanceThreshold = width * 0.22f;
+                    if (tabSwipeAxisLocked
+                        && Math.abs(dx) >= 10f
+                        && (Math.abs(dx) >= distanceThreshold || velocity > 0.35f)
+                        && Math.abs(dx) > Math.abs(dy) * 1.25f
                         && tabSwipeStartX > edgeGuard && tabSwipeStartX < width - edgeGuard) {
-                        // Do not steal gestures from horizontally scrollable website content.
-                        // The page-level capture listener marks whether the touch began on such content.
-                        evaluateJavascript("window.__vlTabSwipeAllowed === true", value -> {
+                        final String swipeCheck = "window.__vlCanSwipeTabs ? window.__vlCanSwipeTabs(" + dx + ") : false";
+                        evaluateJavascript(swipeCheck, value -> {
                             if (Boolean.TRUE.toString().equals(value)) {
                                 JSObject payload = new JSObject();
                                 payload.put("event", "tab_swipe");
@@ -273,12 +304,18 @@ public final class EmbeddedBrowserManager {
                         });
                         tabSwipeDispatched = true;
                     }
+                    tabSwipeTracking = false;
                 } else if (action == MotionEvent.ACTION_CANCEL) {
                     tabSwipeTracking = false;
+                    tabSwipeAxisDecided = false;
+                    tabSwipeAxisLocked = false;
                     tabSwipeDispatched = false;
                 }
-                if (action == MotionEvent.ACTION_UP) tabSwipeTracking = false;
-                // Always let WebView receive the original stream: scrolling, links, forms and taps remain native.
+                if (action == MotionEvent.ACTION_UP) {
+                    tabSwipeTracking = false;
+                    tabSwipeAxisDecided = false;
+                    tabSwipeAxisLocked = false;
+                }
                 return super.dispatchTouchEvent(event);
             }
 
@@ -506,7 +543,7 @@ public final class EmbeddedBrowserManager {
                         inferPackageHint(url)
                     );
                 }
-                view.evaluateJavascript("(function(){if(window.__vlTabSwipeHooked)return;window.__vlTabSwipeHooked=true;window.__vlTabSwipeAllowed=false;document.addEventListener('touchstart',function(e){var n=e.target;var blocked=!!(n&&n.closest&&n.closest('a,button,input,textarea,select,[role=button],[role=slider],[contenteditable=true],video,audio,iframe'));while(!blocked&&n&&n!==document.documentElement){var st=window.getComputedStyle(n);if((st.overflowX==='auto'||st.overflowX==='scroll')&&n.scrollWidth>n.clientWidth+4){blocked=true;break;}n=n.parentElement;}window.__vlTabSwipeAllowed=!blocked;},true);document.addEventListener('touchend',function(){setTimeout(function(){window.__vlTabSwipeAllowed=false;},350);},true);})();", null);
+                view.evaluateJavascript("(function(){if(window.__vlTabSwipeHooked)return;window.__vlTabSwipeHooked=true;window.__vlTabSwipeTarget=null;window.__vlTabSwipeBlocked=true;window.__vlCanSwipeTabs=function(dx){if(window.__vlTabSwipeBlocked||!window.__vlTabSwipeTarget)return false;var n=window.__vlTabSwipeTarget;while(n&&n!==document.documentElement){var st=window.getComputedStyle(n);if((st.overflowX==='auto'||st.overflowX==='scroll')&&n.scrollWidth>n.clientWidth+4)return false;n=n.parentElement;}return true;};document.addEventListener('touchstart',function(e){var n=e.target;var blocked=!!(n&&n.closest&&n.closest('a,button,input,textarea,select,[type=range],[role=button],[role=slider],[role=scrollbar],[contenteditable=true],video,audio,iframe,.carousel,[data-carousel],[data-no-tab-swipe=true],[data-horizontal-scroll=true]'));var p=n;while(!blocked&&p&&p!==document.documentElement){var st=window.getComputedStyle(p);if((st.overflowX==='auto'||st.overflowX==='scroll')&&p.scrollWidth>p.clientWidth+4)blocked=true;p=p.parentElement;}window.__vlTabSwipeTarget=e.target;window.__vlTabSwipeBlocked=blocked;},true);document.addEventListener('touchend',function(){setTimeout(function(){window.__vlTabSwipeTarget=null;window.__vlTabSwipeBlocked=true;},350);},true);document.addEventListener('touchcancel',function(){window.__vlTabSwipeTarget=null;window.__vlTabSwipeBlocked=true;},true);})();", null);
                 emitEvent("finished", url, currentTitle, 100, 0, null, null);
             }
 

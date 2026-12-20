@@ -59,6 +59,7 @@ interface FloatingAssistantBubbleProps {
   onTriggerWakeWindowCommand?: (commandText: string) => boolean;
   onTriggerWakeWindowFinished?: () => void;
   hideBubbleVisual?: boolean;
+  keyboardVisible?: boolean;
 }
 
 interface BrowserSpeechRec {
@@ -219,6 +220,7 @@ export const FloatingAssistantBubble: React.FC<FloatingAssistantBubbleProps> = (
   onTriggerWakeWindowCommand,
   onTriggerWakeWindowFinished,
   hideBubbleVisual = false,
+  keyboardVisible = false,
 }) => {
   const [pos, setPos] = useState<{ x: number; y: number }>(() => {
     const w = typeof window !== 'undefined' ? window.innerWidth : 390;
@@ -1112,7 +1114,8 @@ export const FloatingAssistantBubble: React.FC<FloatingAssistantBubbleProps> = (
   };
 
   // Bong bóng 3D nổi kéo thả được + nút X ẩn gọn; không mở màn hình khóa nội bộ đè giao diện
-  const showBubble = assistantEnabled && !bubbleHiddenByUser && !isScreenLocked && !hideBubbleVisual && !quickOpen;
+  // Keep the draggable orb clear of focused text fields and the Android IME.
+  const showBubble = assistantEnabled && !bubbleHiddenByUser && !isScreenLocked && !hideBubbleVisual && !keyboardVisible && !quickOpen;
 
   return (
     <>

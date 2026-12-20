@@ -37,6 +37,7 @@ import {
   X,
 } from 'lucide-react';
 import { lookupProductsPublic } from '../services/publicWebLookup';
+import { getNetworkGuardStatus, subscribeNetworkGuardStatus } from '../services/networkGuard';
 import { resolveApiUrl } from '../utils/aiDiagnostics';
 import { speakVietnamese, stopAllSpeech } from '../utils/tts';
 import {
@@ -218,9 +219,7 @@ export const AssistantMiniBrowser = forwardRef<
   const [newSourceName, setNewSourceName] = useState('');
   const [newSourceTemplate, setNewSourceTemplate] = useState('');
   const [newSourceError, setNewSourceError] = useState<string | null>(null);
-  const [isOnline, setIsOnline] = useState<boolean>(() =>
-    typeof navigator !== 'undefined' ? navigator.onLine : true
-  );
+  const [isOnline, setIsOnline] = useState<boolean>(() => getNetworkGuardStatus() === 'online');
   const [voiceListening, setVoiceListening] = useState(false);
   const [nativeProgress, setNativeProgress] = useState(0);
   const [nativeCanGoBack, setNativeCanGoBack] = useState(false);
@@ -261,22 +260,18 @@ export const AssistantMiniBrowser = forwardRef<
     []
   );
 
-  // Track device network connectivity cleanly
+  // Local browser offline UI follows the app-wide verified NetworkGuard state.
   useEffect(() => {
-    const handleOnline = () => setIsOnline(true);
-    const handleOffline = () => {
-      setIsOnline(false);
-      if (useNativeWv) {
+    const applyNetworkState = (status: 'online' | 'offline') => {
+      const online = status === 'online';
+      setIsOnline(online);
+      if (!online && useNativeWv) {
         lastSyncedBoundsRef.current = '';
         nativeSetEmbeddedBrowserBounds({ x: 0, y: 0, width: 0, height: 0, visible: false });
       }
     };
-    window.addEventListener('online', handleOnline);
-    window.addEventListener('offline', handleOffline);
-    return () => {
-      window.removeEventListener('online', handleOnline);
-      window.removeEventListener('offline', handleOffline);
-    };
+    applyNetworkState(getNetworkGuardStatus());
+    return subscribeNetworkGuardStatus((next) => applyNetworkState(next));
   }, [useNativeWv]);
 
   // Listen to native Android EmbeddedBrowserManager events
@@ -369,7 +364,7 @@ export const AssistantMiniBrowser = forwardRef<
     ) => {
       const cleanQ = query.trim();
       if (!cleanQ) return;
-      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      if (getNetworkGuardStatus() === 'offline') {
         setIsOnline(false);
         updateTab(tabId, (prev) => ({
           ...prev,
@@ -924,7 +919,7 @@ export const AssistantMiniBrowser = forwardRef<
   const handleReload = useCallback(() => {
     const tab = activeTabRef.current;
     if (!tab) return;
-    setIsOnline(typeof navigator !== 'undefined' ? navigator.onLine : true);
+    setIsOnline(getNetworkGuardStatus() === 'online');
     setNativeAlert(null);
     if (tab.pageUrl) {
       if (useNativeWv) {

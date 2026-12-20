@@ -1,3 +1,4 @@
+import { withActionTimeout } from '../utils/asyncActionGuard';
 import { App as CapApp } from '@capacitor/app';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { VIETNAMESE_BANKS } from '../data/banks';
@@ -3045,7 +3046,7 @@ export const TabAssistant: React.FC<TabAssistantProps> = ({
               checking: false,
               connected: connectedNow,
               ok: false,
-              mode: 'offline',
+              mode: connectedNow ? 'online' : 'offline',
               quotaExhausted: classified.category === 'quota_exceeded',
               errorCategory: classified.category,
               httpStatus: classified.httpStatus,
@@ -3157,7 +3158,7 @@ export const TabAssistant: React.FC<TabAssistantProps> = ({
                 checking: false,
                 connected: true,
                 ok: false,
-                mode: 'offline',
+                mode: 'online',
                 errorCategory: apkMissingKey.category,
                 httpStatus: 401,
                 message: apkMissingKey.userMessage,
@@ -3327,7 +3328,7 @@ export const TabAssistant: React.FC<TabAssistantProps> = ({
                 checking: false,
                 connected: !isOffline,
                 ok: false,
-                mode: 'offline',
+                mode: isOffline ? 'offline' : 'online',
                 quotaExhausted: lastErr.category === 'quota_exceeded',
                 errorCategory: lastErr.category,
                 httpStatus: lastErr.httpStatus,
@@ -3586,7 +3587,7 @@ export const TabAssistant: React.FC<TabAssistantProps> = ({
           checking: false,
           connected: stillConnected,
           ok: false,
-          mode: 'offline',
+          mode: stillConnected ? 'online' : 'offline',
           errorCategory: classified.category,
           httpStatus: classified.httpStatus,
           message: classified.userMessage,
@@ -4088,21 +4089,21 @@ export const TabAssistant: React.FC<TabAssistantProps> = ({
                     type="button"
                     disabled={aiStatus.checking}
                     onClick={async () => {
-                      const res = await probeOnlineAiConnectivity({
-                        forceLiveTest: true,
-                        resetCooldown: true,
-                      });
-                      onSpeakText(
-                        res.ok
-                          ? 'Đã kết nối lại AI Online thành công.'
-                          : res.message || 'Hiện đang tạm thời Offline.'
-                      );
+                      try {
+                        const res = await withActionTimeout(() => probeOnlineAiConnectivity({
+                          forceLiveTest: true,
+                          resetCooldown: true,
+                        }), 12_000, 'Kiểm tra kết nối AI');
+                        onSpeakText(res.ok ? 'Đã kết nối lại AI Online thành công.' : res.message || 'Hiện đang tạm thời Offline.');
+                      } catch (error) {
+                        onSpeakText(error instanceof Error ? error.message : 'Không kiểm tra được kết nối AI.');
+                      }
                     }}
                     className="btn-glass-3d px-2.5 py-1 text-[10px] font-extrabold cursor-pointer disabled:opacity-60"
                   >
                     {aiStatus.checking ? 'Đang thử...' : 'Thử kết nối lại Online'}
                   </button>
-                  {(aiStatus.mode === 'offline' || aiStatus.quotaExhausted) && (
+                  {(['missing_key', 'auth_invalid', 'quota_exceeded'] as const).includes(aiStatus.errorCategory as 'missing_key' | 'auth_invalid' | 'quota_exceeded') && (
                     <button
                       type="button"
                       onClick={() =>
@@ -4180,6 +4181,9 @@ export const TabAssistant: React.FC<TabAssistantProps> = ({
                         setBackgroundToggleBusy(true);
                         try {
                           await onToggleBackgroundAssistant(!isBgEnabled);
+                        } catch (error) {
+                          const message = error instanceof Error ? error.message : 'Không cập nhật được trợ lý chạy nền.';
+                          onAddMessage({ id: `msg-${Date.now()}-background-toggle-error`, role: 'assistant', text: message, timestamp: new Date().toISOString(), actionSummary: 'Cập nhật trợ lý chạy nền thất bại' });
                         } finally {
                           setBackgroundToggleBusy(false);
                         }

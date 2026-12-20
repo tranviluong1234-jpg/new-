@@ -10,7 +10,17 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "cap:sync": "npx cap sync android"
+    "test:network-guard": "node --experimental-strip-types --test tests/networkGuardState.test.mjs",
+    "cap:sync": "npx cap sync android",
+    "test:deposit-parser": "node --experimental-strip-types --test tests/depositNotificationParser.test.mjs",
+    "test:vi-yue": "tsc src/utils/viYueSegments.ts --target ES2020 --module ES2020 --outDir .tmp-vi-yue && node tests/viYueSegments.test.mjs",
+    "test:tab-swipe": "tsc src/utils/tabSwipeGesture.ts --target ES2020 --module ES2020 --outDir .tmp-tab-swipe && node tests/tabSwipeGesture.test.mjs",
+    "test:gesture": "npm run test:tab-swipe && npm run test:vi-yue",
+    "test:json-export": "tsc src/workers/jsonBackupExport.worker.ts --target ES2020 --module ES2020 --outDir .tmp-json-worker && node tests/jsonBackupExport.worker.test.mjs",
+    "test:back-navigation": "tsc src/utils/backNavigation.ts --target ES2020 --module ES2020 --outDir .tmp-back-navigation && node tests/backNavigation.test.mjs",
+    "test:ui-safety": "npm run test:json-export && npm run test:back-navigation && npm run test:async-action-guard",
+    "test:async-action-guard": "tsc src/utils/asyncActionGuard.ts --target ES2020 --module ES2020 --outDir .tmp-async-action && node tests/asyncActionGuard.test.mjs",
+    "test:all-safe": "npm run test:network-guard && npm run test:deposit-parser && npm run test:gesture && npm run test:ui-safety"
   },
   "dependencies": {
     "@capacitor-community/contacts": "^8.0.0",

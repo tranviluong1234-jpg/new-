@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { DynamicCategory, normalizeCategoryText } from '../services/classificationStore';
+import { registerBackModalHandler } from '../utils/backNavigation';
 
 interface Props { open: boolean; title: string; categories: DynamicCategory[]; onClose: () => void; onSave: (next: DynamicCategory[]) => void; }
 export const CategoryManagerModal: React.FC<Props> = ({ open, title, categories, onClose, onSave }) => {
@@ -8,6 +9,10 @@ export const CategoryManagerModal: React.FC<Props> = ({ open, title, categories,
   const [keywords, setKeywords] = useState('');
   const [error, setError] = useState('');
   useEffect(() => { if (open) { setEditingId(null); setName(''); setKeywords(''); setError(''); } }, [open]);
+  useEffect(() => {
+    if (!open) return;
+    return registerBackModalHandler('category-manager-modal', () => { onClose(); return true; });
+  }, [open, onClose]);
   if (!open) return null;
   const commit = () => {
     const clean = name.trim();

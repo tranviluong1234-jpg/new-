@@ -27,6 +27,8 @@ import {
 import { Icon3D } from './Icon3D';
 import { LiquidToggle } from './LiquidControls';
 import { audioTaskManager } from '../services/audioTaskManager';
+import { registerBackModalHandler } from '../utils/backNavigation';
+import { withActionTimeout } from '../utils/asyncActionGuard';
 import {
   createUnifiedSpeechRecCtor,
   isNativeAndroid,
@@ -96,6 +98,9 @@ const PAPER_CHOICES: Array<{
   },
 ];
 
+const withPrinterTimeout = <T,>(promise: Promise<T>, timeoutMs = 12_000, label = 'Thao tác máy in'): Promise<T> =>
+  withActionTimeout(promise, timeoutMs, label);
+
 export const BluetoothPrintModal: React.FC<BluetoothPrintModalProps> = ({
   isOpen,
   order,
@@ -134,6 +139,16 @@ export const BluetoothPrintModal: React.FC<BluetoothPrintModalProps> = ({
   const btRecRef = React.useRef<{ stop: () => void } | null>(null);
 
   useEffect(() => {
+    if (!isOpen) return;
+    return registerBackModalHandler('bluetooth-print-modal', () => {
+      try { btRecRef.current?.stop(); } catch { /* ignore recorder cleanup */ }
+      setListeningBtAnswer(false);
+      onClose();
+      return true;
+    });
+  }, [isOpen, onClose]);
+
+  useEffect(() => {
     if (!isOpen) {
       try {
         btRecRef.current?.stop();
@@ -148,7 +163,7 @@ export const BluetoothPrintModal: React.FC<BluetoothPrintModalProps> = ({
 
     let autoListenTimer: number | null = null;
     const saved = getSavedBluetoothPrinter();
-    checkBluetoothAvailability().then((info) => {
+    void withPrinterTimeout(checkBluetoothAvailability(), 8_000, 'Kiểm tra Bluetooth').then((info) => {
       setBtSupported(info.supported);
       setBtEnabled(info.enabled);
       if (saved && info.enabled) {
@@ -177,6 +192,10 @@ export const BluetoothPrintModal: React.FC<BluetoothPrintModalProps> = ({
           }, 2600);
         }
       }
+    }).catch((error) => {
+      setBtSupported(false);
+      setBtEnabled(false);
+      setErrorMsg(error instanceof Error ? error.message : 'Không kiểm tra được trạng thái Bluetooth.');
     });
     return () => {
       if (autoListenTimer !== null) {
@@ -188,149 +207,156 @@ export const BluetoothPrintModal: React.FC<BluetoothPrintModalProps> = ({
   if (!isOpen) return null;
 
   const handleScanWifi = async () => {
+    if (wifiScanning) return;
     setWifiScanning(true);
     setErrorMsg('');
     setStatusMsg('Đang quét máy in Wi-Fi / LAN trên mạng nội bộ...');
-    const res = await nativeScanWifiPrinters();
-    setWifiScanning(false);
-    if (res.printers && res.printers.length > 0) {
-      setWifiDevices(res.printers);
-      const first = res.printers[0];
-      setWifiIp(first.ip);
-      setWifiPort(first.port || 9100);
-      setWifiName(first.name);
-      setStatusMsg(`Tìm thấy ${res.printers.length} máy in Wi-Fi / LAN.`);
-    } else {
+    try {
+      const res = await withPrinterTimeout(nativeScanWifiPrinters(), 9_000, 'Quét máy in Wi-Fi');
+      if (res.printers && res.printers.length > 0) {
+        setWifiDevices(res.printers);
+        const first = res.printers[0];
+        setWifiIp(first.ip);
+        setWifiPort(first.port || 9100);
+        setWifiName(first.name);
+        setStatusMsg(`Tìm thấy ${res.printers.length} máy in Wi-Fi / LAN.`);
+      } else {
+        setStatusMsg('');
+        setErrorMsg(res.error || 'Chưa tìm thấy máy in Wi-Fi tự động. Anh có thể nhập IP máy in.');
+      }
+    } catch (error) {
       setStatusMsg('');
-      setErrorMsg(
-        res.error ||
-          'Chưa tìm thấy máy in Wi-Fi tự động. Anh có thể nhập IP máy in (VD: 192.168.1.200) và cổng 9100.'
-      );
+      setErrorMsg(error instanceof Error ? error.message : 'Quét Wi-Fi thất bại.');
+    } finally {
+      setWifiScanning(false);
     }
   };
 
   const handleTestWifi = async () => {
     const cleanIp = wifiIp.trim();
-    if (!cleanIp) {
-      setErrorMsg('Vui lòng nhập địa chỉ IP máy in Wi-Fi.');
-      return;
-    }
+    if (!cleanIp) { setErrorMsg('Vui lòng nhập địa chỉ IP máy in Wi-Fi.'); return; }
+    if (wifiTesting) return;
     setWifiTesting(true);
     setErrorMsg('');
     setStatusMsg(`Đang kiểm tra kết nối TCP tới ${cleanIp}:${wifiPort}...`);
-    const res = await nativeTestWifiPrinter(cleanIp, wifiPort);
-    setWifiTesting(false);
-    if (res.reachable) {
-      const saved: SavedWifiPrinter = {
-        id: `wifi-${cleanIp}-${wifiPort}`,
-        name: wifiName.trim() || `Máy in ${cleanIp}`,
-        ip: cleanIp,
-        port: wifiPort || 9100,
-        lastConnectedAt: new Date().toISOString(),
-      };
-      saveWifiPrinter(saved);
-      setStatusMsg(`Kết nối thành công tới ${saved.name} (${cleanIp}:${wifiPort}) ✓`);
-    } else {
+    try {
+      const res = await withPrinterTimeout(nativeTestWifiPrinter(cleanIp, wifiPort), 8_000, 'Kiểm tra TCP máy in');
+      if (res.reachable) {
+        const saved: SavedWifiPrinter = {
+          id: `wifi-${cleanIp}-${wifiPort}`,
+          name: wifiName.trim() || `Máy in ${cleanIp}`,
+          ip: cleanIp,
+          port: wifiPort || 9100,
+          lastConnectedAt: new Date().toISOString(),
+        };
+        saveWifiPrinter(saved);
+        setStatusMsg(`Kết nối thành công tới ${saved.name} (${cleanIp}:${wifiPort}) ✓`);
+      } else {
+        setStatusMsg('');
+        setErrorMsg(res.error || `Không kết nối được tới ${cleanIp}:${wifiPort}. Kiểm tra cùng mạng Wi-Fi và bật máy in.`);
+      }
+    } catch (error) {
       setStatusMsg('');
-      setErrorMsg(res.error || `Không kết nối được tới ${cleanIp}:${wifiPort}. Kiểm tra cùng mạng Wi-Fi và bật máy in.`);
+      setErrorMsg(error instanceof Error ? error.message : 'Kiểm tra kết nối máy in thất bại.');
+    } finally {
+      setWifiTesting(false);
     }
   };
 
   const handlePrintViaWifi = async () => {
     const cleanIp = wifiIp.trim();
-    if (!cleanIp) {
-      setErrorMsg('Vui lòng nhập IP máy in Wi-Fi hoặc chọn máy in từ danh sách quét.');
-      return;
-    }
+    if (!cleanIp) { setErrorMsg('Vui lòng nhập IP máy in Wi-Fi hoặc chọn máy in từ danh sách quét.'); return; }
+    if (printing) return;
     setPrinting(true);
     setErrorMsg('');
-    const lines = buildOrderLinesForEscPos(order, ownerName, printOptions);
-    const singleCopy = lines.join('\n');
-    const payload =
-      printOptions.copies === 2 ? `${singleCopy}\n--- LIEN 2 ---\n${singleCopy}` : singleCopy;
-    const res = await nativePrintOverWifi({
-      ip: cleanIp,
-      port: wifiPort || 9100,
-      text: payload,
-      copies: printOptions.copies,
-    });
-    setPrinting(false);
-    if (res.printed) {
-      const saved: SavedWifiPrinter = {
-        id: `wifi-${cleanIp}-${wifiPort}`,
-        name: wifiName.trim() || `Máy in ${cleanIp}`,
-        ip: cleanIp,
-        port: wifiPort || 9100,
-        lastConnectedAt: new Date().toISOString(),
-      };
-      saveWifiPrinter(saved);
-      setStatusMsg(`Đã gửi lệnh in qua Wi-Fi (${cleanIp}:${wifiPort}) ✓`);
-      if (speakPrompts) onSpeakAction('Đã gửi lệnh in qua Wi-Fi thành công rồi anh');
-    } else {
+    setStatusMsg('');
+    try {
+      const lines = buildOrderLinesForEscPos(order, ownerName, printOptions);
+      const singleCopy = lines.join('\n');
+      const payload = printOptions.copies === 2 ? `${singleCopy}\n--- LIEN 2 ---\n${singleCopy}` : singleCopy;
+      const res = await withPrinterTimeout(nativePrintOverWifi({
+        ip: cleanIp, port: wifiPort || 9100, text: payload, copies: printOptions.copies,
+      }), 10_000, 'In qua Wi-Fi');
+      if (res.printed) {
+        const saved: SavedWifiPrinter = {
+          id: `wifi-${cleanIp}-${wifiPort}`,
+          name: wifiName.trim() || `Máy in ${cleanIp}`,
+          ip: cleanIp,
+          port: wifiPort || 9100,
+          lastConnectedAt: new Date().toISOString(),
+        };
+        saveWifiPrinter(saved);
+        setStatusMsg(`Đã gửi lệnh in qua Wi-Fi (${cleanIp}:${wifiPort}) ✓`);
+        if (speakPrompts) onSpeakAction('Đã gửi lệnh in qua Wi-Fi thành công rồi anh');
+      } else {
+        setStatusMsg('');
+        setErrorMsg(res.error || 'Chưa gửi được lệnh in qua Wi-Fi. Kiểm tra IP và cổng 9100.');
+      }
+    } catch (error) {
       setStatusMsg('');
-      setErrorMsg(res.error || 'Chưa gửi được lệnh in qua Wi-Fi. Kiểm tra IP và cổng 9100.');
+      setErrorMsg(error instanceof Error ? error.message : 'In qua Wi-Fi thất bại.');
+    } finally {
+      setPrinting(false);
     }
   };
 
   const runScan = async () => {
+    if (scanning) return;
     setScanning(true);
     setErrorMsg('');
     setStatusMsg('Đang quét tìm máy in...');
-    const res = await scanNearbyPrinters();
-    setScanning(false);
-
-    if (res.devices.length > 0) {
-      setDevices((prev) => {
-        const merged = [...res.devices];
-        for (const p of prev) {
-          if (!merged.some((m) => m.address === p.address)) merged.push(p);
-        }
-        return merged;
-      });
-      setStatusMsg(`Tìm thấy ${res.devices.length} thiết bị máy in Bluetooth.`);
-      if (speakPrompts) {
-        onSpeakAction(
-          `Đã tìm thấy máy in ${res.devices[0].name}, vui lòng bấm vào để kết nối`
-        );
+    try {
+      const res = await withPrinterTimeout(scanNearbyPrinters(), 10_000, 'Quét máy in Bluetooth');
+      if (res.devices.length > 0) {
+        setDevices((prev) => {
+          const merged = [...res.devices];
+          for (const printer of prev) if (!merged.some((item) => item.address === printer.address)) merged.push(printer);
+          return merged;
+        });
+        setStatusMsg(`Tìm thấy ${res.devices.length} thiết bị máy in Bluetooth.`);
+        if (speakPrompts) onSpeakAction(`Đã tìm thấy máy in ${res.devices[0].name}, vui lòng bấm vào để kết nối`);
+      } else {
+        setStatusMsg('');
+        const message = res.error || 'Em không tìm thấy máy in, anh kiểm tra máy in đã bật chưa?';
+        setErrorMsg(message);
+        if (speakPrompts) onSpeakAction(message);
       }
-    } else {
+    } catch (error) {
       setStatusMsg('');
-      const msg =
-        res.error ||
-        'Em không tìm thấy máy in, anh kiểm tra máy in đã bật chưa?';
-      setErrorMsg(msg);
-      onSpeakAction('Em không tìm thấy máy in, anh kiểm tra máy in đã bật chưa?');
+      setErrorMsg(error instanceof Error ? error.message : 'Quét máy in Bluetooth thất bại.');
+    } finally {
+      setScanning(false);
     }
   };
 
   const handleToggleBluetooth = async () => {
     setErrorMsg('');
-    if (!btEnabled) {
-      setStatusMsg('Đang gửi yêu cầu bật Bluetooth hệ thống...');
-      const res = await requestEnableSystemBluetooth();
-      if (res.enabled) {
-        setBtEnabled(true);
-        setStep(2);
-        setStatusMsg('Bluetooth đã bật. Đang quét máy in...');
-        if (speakPrompts !== false) {
-          onSpeakAction('Bluetooth đã bật, đang quét tìm máy in.');
+    try {
+      if (!btEnabled) {
+        setStatusMsg('Đang gửi yêu cầu bật Bluetooth hệ thống...');
+        const res = await withPrinterTimeout(requestEnableSystemBluetooth(), 10_000, 'Bật Bluetooth');
+        if (res.enabled) {
+          setBtEnabled(true);
+          setStep(2);
+          setStatusMsg('Bluetooth đã bật. Đang quét máy in...');
+          if (speakPrompts !== false) onSpeakAction('Bluetooth đã bật, đang quét tìm máy in.');
+          await runScan();
+        } else {
+          setBtEnabled(false);
+          const reason = res.cancelled
+            ? 'Anh đã hủy yêu cầu bật Bluetooth. Bluetooth hiện vẫn đang tắt.'
+            : res.error || 'Chưa thể bật Bluetooth. Vui lòng bật trong Cài đặt Android.';
+          setStatusMsg('');
+          setErrorMsg(reason);
+          if (speakPrompts !== false) onSpeakAction(reason);
         }
-        await runScan();
       } else {
-        setBtEnabled(false);
-        const reason = res.cancelled
-          ? 'Anh đã hủy yêu cầu bật Bluetooth. Bluetooth hiện vẫn đang tắt.'
-          : res.error || 'Chưa thể bật Bluetooth. Vui lòng bật trong Cài đặt Android.';
-        setStatusMsg('');
-        setErrorMsg(reason);
-        if (speakPrompts !== false) {
-          onSpeakAction(reason);
-        }
+        openSystemBluetoothSettings();
+        setStatusMsg('Android yêu cầu tắt Bluetooth thủ công trong bảng Cài đặt hệ thống.');
       }
-    } else {
-      // Android 13+ prohibits silently disabling Bluetooth from apps — direct user honestly to system settings
-      openSystemBluetoothSettings();
-      setStatusMsg('Android yêu cầu tắt Bluetooth thủ công trong bảng Cài đặt hệ thống.');
+    } catch (error) {
+      setStatusMsg('');
+      setErrorMsg(error instanceof Error ? error.message : 'Không thể thay đổi trạng thái Bluetooth.');
     }
   };
 
@@ -395,17 +421,16 @@ export const BluetoothPrintModal: React.FC<BluetoothPrintModalProps> = ({
 
   const handleConnectPrinter = async (printer: SavedBluetoothPrinter) => {
     setErrorMsg('');
-    const res = await connectToBluetoothPrinter(printer);
-    if (!res.connected) {
-      setErrorMsg(res.error || 'Không kết nối được với máy in.');
-      return;
+    try {
+      const res = await withPrinterTimeout(connectToBluetoothPrinter(printer), 10_000, 'Kết nối máy in Bluetooth');
+      if (!res.connected) { setErrorMsg(res.error || 'Không kết nối được với máy in.'); return; }
+      setConnectedPrinter(printer);
+      setStatusMsg(`Đã kết nối với ${printer.name} ✓`);
+      if (speakPrompts) onSpeakAction(`Đã kết nối với máy in ${printer.name} rồi anh`);
+      setStep(3);
+    } catch (error) {
+      setErrorMsg(error instanceof Error ? error.message : 'Không kết nối được với máy in.');
     }
-    setConnectedPrinter(printer);
-    setStatusMsg(`Đã kết nối với ${printer.name} ✓`);
-    if (speakPrompts) {
-      onSpeakAction(`Đã kết nối với máy in ${printer.name} rồi anh`);
-    }
-    setStep(3);
   };
 
   const handlePrintNow = async () => {
@@ -423,29 +448,28 @@ export const BluetoothPrintModal: React.FC<BluetoothPrintModalProps> = ({
       return;
     }
 
+    if (printing) return;
     setPrinting(true);
     setErrorMsg('');
-    const result = await printOrderViaBluetooth({
-      printer: connectedPrinter,
-      order,
-      ownerName,
-      options: printOptions,
-    });
-    setPrinting(false);
-
-    if (!result.ok) {
-      setErrorMsg(result.message || 'Em không tìm thấy máy in, anh kiểm tra máy in đã bật chưa?');
-      onSpeakAction('Em không tìm thấy máy in, anh kiểm tra máy in đã bật chưa?');
-      if (result.reason === 'NO_PRINTER') {
-        setConnectedPrinter(null);
-        setStep(2);
+    try {
+      const result = await withPrinterTimeout(printOrderViaBluetooth({
+        printer: connectedPrinter,
+        order,
+        ownerName,
+        options: printOptions,
+      }), 12_000, 'In Bluetooth');
+      if (!result.ok) {
+        setErrorMsg(result.message || 'Em không tìm thấy máy in, anh kiểm tra máy in đã bật chưa?');
+        if (speakPrompts) onSpeakAction('Em không tìm thấy máy in, anh kiểm tra máy in đã bật chưa?');
+        if (result.reason === 'NO_PRINTER') { setConnectedPrinter(null); setStep(2); }
+        return;
       }
-      return;
-    }
-
-    setStatusMsg(`${result.message} ✓`);
-    if (speakPrompts) {
-      onSpeakAction('Đã in xong rồi anh');
+      setStatusMsg(`${result.message} ✓`);
+      if (speakPrompts) onSpeakAction('Đã in xong rồi anh');
+    } catch (error) {
+      setErrorMsg(error instanceof Error ? error.message : 'Không in được qua Bluetooth.');
+    } finally {
+      setPrinting(false);
     }
   };
 

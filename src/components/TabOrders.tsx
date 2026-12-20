@@ -47,6 +47,7 @@ import {
   ONLINE_AI_TIMEOUT_MS,
 } from '../services/apiKeyManager';
 import { audioTaskManager } from '../services/audioTaskManager';
+import { classifyAggregateProviderFailure, classifyProviderFailureNotice } from '../services/providerErrorPolicy';
 
 const ORDER_DRAFT_STORAGE_KEY = 'vl_order_draft';
 
@@ -953,7 +954,7 @@ export const TabOrders: React.FC<TabOrdersProps> = ({
     const connected = await isNetworkConnected();
     if (!connected) {
       tryParseOrderLocally(content);
-      onReportAppError?.('wifi_offline');
+      setAiError('Hiện chưa xác minh được Internet. Đơn vẫn có thể được xử lý bằng chế độ nhập liệu cục bộ; trạng thái Offline toàn ứng dụng do NetworkGuard tự xác nhận.');
       aiParseLockRef.current = false;
       return;
     }
@@ -973,7 +974,7 @@ export const TabOrders: React.FC<TabOrdersProps> = ({
           return;
         } catch (err: unknown) {
           if (err instanceof AllApiKeysExhaustedError) {
-            onReportAppError?.('api_key_expired', err.message);
+            onReportAppError?.(classifyAggregateProviderFailure(err.classified?.category), err.message);
             tryParseOrderLocally(content);
             return;
           }
@@ -992,14 +993,14 @@ export const TabOrders: React.FC<TabOrdersProps> = ({
           }),
           signal: controller.signal,
         });
-        const data = await res.json();
-        if (res.status === 429 || data.quotaExhausted) {
-          onReportAppError?.('api_key_expired');
+        const data = await res.json().catch(() => ({} as Record<string, unknown>));
+        if ([401, 403, 429].includes(res.status) || data.quotaExhausted === true) {
+          onReportAppError?.(classifyProviderFailureNotice(res.status, data.quotaExhausted === true), `API xử lý đơn bị từ chối (HTTP ${res.status || 429}). Các dịch vụ khác vẫn hoạt động độc lập.`);
           tryParseOrderLocally(content);
           return;
         }
-        if (!res.ok || !data.ok) {
-          onReportAppError?.('api_key_expired');
+        if (!res.ok || data.ok !== true) {
+          onReportAppError?.(classifyProviderFailureNotice(res.status), `API xử lý đơn gặp lỗi HTTP ${res.status || 0}. Lỗi này không làm ứng dụng chuyển sang Offline.`);
           tryParseOrderLocally(content);
           return;
         }
@@ -1007,9 +1008,9 @@ export const TabOrders: React.FC<TabOrdersProps> = ({
       } finally {
         window.clearTimeout(timer);
       }
-    } catch {
-      const stillConnected = await isNetworkConnected();
-      onReportAppError?.(stillConnected ? 'api_key_expired' : 'wifi_offline');
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : 'Lỗi không xác định khi xử lý đơn hàng.';
+      onReportAppError?.('ai_error', `Không gọi được API xử lý đơn: ${message}. Các API/provider khác không bị chuyển Offline.`);
       tryParseOrderLocally(content);
     } finally {
       setAiParsing(false);
@@ -1025,7 +1026,7 @@ export const TabOrders: React.FC<TabOrdersProps> = ({
     aiParseFeedbackSpokenRef.current = false;
     const connected = await isNetworkConnected();
     if (!connected) {
-      onReportAppError?.('wifi_offline');
+      setAiError('Chưa xác minh được Internet. Ảnh chưa được gửi tới API; trạng thái Offline toàn ứng dụng do NetworkGuard tự xác nhận.');
       aiParseLockRef.current = false;
       return;
     }
@@ -1045,7 +1046,7 @@ export const TabOrders: React.FC<TabOrdersProps> = ({
             return;
           } catch (err: unknown) {
             if (err instanceof AllApiKeysExhaustedError) {
-              onReportAppError?.('api_key_expired', err.message);
+              onReportAppError?.(classifyAggregateProviderFailure(err.classified?.category), err.message);
               return;
             }
           }
@@ -1063,18 +1064,22 @@ export const TabOrders: React.FC<TabOrdersProps> = ({
             }),
             signal: controller.signal,
           });
-          const data = await res.json();
-          if (res.status === 429 || data.quotaExhausted || !res.ok || !data.ok) {
-            onReportAppError?.('api_key_expired');
+          const data = await res.json().catch(() => ({} as Record<string, unknown>));
+          if ([401, 403, 429].includes(res.status) || data.quotaExhausted === true) {
+            onReportAppError?.(classifyProviderFailureNotice(res.status, data.quotaExhausted === true), `API xử lý ảnh bị từ chối (HTTP ${res.status || 429}). Các dịch vụ khác vẫn hoạt động độc lập.`);
+            return;
+          }
+          if (!res.ok || data.ok !== true) {
+            onReportAppError?.(classifyProviderFailureNotice(res.status), `API xử lý ảnh gặp lỗi HTTP ${res.status || 0}. Lỗi này không làm ứng dụng chuyển sang Offline.`);
             return;
           }
           applyAiParsedOrder(data.order || {});
         } finally {
           window.clearTimeout(timer);
         }
-      } catch {
-        const stillConnected = await isNetworkConnected();
-        onReportAppError?.(stillConnected ? 'api_key_expired' : 'wifi_offline');
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : 'Lỗi không xác định khi phân tích ảnh.';
+        onReportAppError?.('ai_error', `Không gọi được API phân tích ảnh: ${message}. Các API/provider khác không bị chuyển Offline.`);
       } finally {
         setAiParsing(false);
         aiParseLockRef.current = false;
