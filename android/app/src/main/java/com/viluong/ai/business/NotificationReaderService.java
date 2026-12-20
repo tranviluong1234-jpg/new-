@@ -1,11 +1,6 @@
 package com.viluong.ai.business;
 
 import android.app.Notification;
-import android.app.KeyguardManager;
-import android.graphics.drawable.Icon;
-import android.app.PendingIntent;
-import android.app.NotificationChannel;
-import android.Manifest;
 import android.app.NotificationManager;
 import android.app.Person;
 import android.content.ComponentName;
@@ -60,7 +55,8 @@ public class NotificationReaderService extends NotificationListenerService {
     public static final String KEY_PROACTIVE_QUIET_ENABLED = "proactive_notif_quiet_enabled";
     public static final String KEY_PROACTIVE_QUIET_START_HOUR = "proactive_notif_quiet_start_hour";
     public static final String KEY_PROACTIVE_QUIET_END_HOUR = "proactive_notif_quiet_end_hour";
-    private static final String PROACTIVE_CHANNEL_ID = "vl_proactive_work";
+    public static final String KEY_WORK_ASSISTANT_AUDIO_ACTIVE = "work_assistant_audio_active";
+    public static final String KEY_WORK_ASSISTANT_PREV_NOTIFICATION_PAUSED = "work_assistant_prev_notification_paused";
 
     private static final long DEDUPE_WINDOW_MS = 3000L;
     private static final int MAX_STORED_RECENT = 2000;
@@ -721,79 +717,38 @@ public class NotificationReaderService extends NotificationListenerService {
         return list;
     }
 
-    private boolean isWorkOrCustomerNotification(String appName, String sender, String message) {
-        String text = ((appName == null ? "" : appName) + " " + (sender == null ? "" : sender) + " " + (message == null ? "" : message)).toLowerCase(Locale.ROOT);
-        String[] keywords = new String[]{"chuyen khoan", "da chuyen", "nhan tien", "tien coc", "dat coc", "coc may", "thanh toan", "bao gia", "don hang", "giao may", "sua chua", "bao hanh", "khach hang", "hoi mua", "mua may", "may may", "may chat", "tui xach", "ba lo", "giay dep", "xac nhan don", "cong no"};
-        String normalized = java.text.Normalizer.normalize(text, java.text.Normalizer.Form.NFD).replaceAll("\\p{M}+", "").replace('đ', 'd');
-        for (String keyword : keywords) if (normalized.contains(keyword)) return true;
-        String app = appName == null ? "" : appName.toLowerCase(Locale.ROOT);
-        boolean chatApp = app.contains("zalo") || app.contains("messenger") || app.contains("facebook") || app.contains("telegram") || app.contains("whatsapp") || app.contains("viber");
-        if (chatApp && sender != null && !sender.trim().isEmpty() && message != null && message.trim().length() >= 6) return true;
-        boolean bankApp = app.contains("acb") || app.contains("mb bank") || app.contains("vietcombank") || app.contains("vietinbank") || app.contains("bidv") || app.contains("techcombank") || app.contains("sacombank") || app.contains("vpbank") || app.contains("agribank") || app.contains("tpbank") || app.contains("hdbank") || app.contains("vib") || app.contains("ocb") || app.contains("msb") || app.contains("shb") || app.contains("seabank") || app.contains("momo") || app.contains("zalopay") || app.contains("viettel money");
-        return bankApp && message != null && message.matches("(?s).*\\d.*");
-    }
-
-    private void postProactiveWorkHeadsUp(String appName, String sender, String message, String packageName, int notificationId, long postTime) {
-        if (ViLuongBridgePlugin.isAppInForeground()) return;
-        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
-        if (!prefs.getBoolean(KEY_PROACTIVE_ASSISTANT_ENABLED, true)) return;
-        if (!isWorkOrCustomerNotification(appName, sender, message)) return;
-        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return;
-        try {
-            NotificationManager manager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-            if (manager == null) return;
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && manager.getNotificationChannel(PROACTIVE_CHANNEL_ID) == null) {
-                NotificationChannel channel = new NotificationChannel(PROACTIVE_CHANNEL_ID, "Trợ lý công việc Vĩ Lương", NotificationManager.IMPORTANCE_HIGH);
-                channel.setDescription("Thông báo công việc và khách hàng cần xử lý ngay");
-                channel.setShowBadge(true);
-                manager.createNotificationChannel(channel);
-            }
-            String cleanSender = sender == null ? "" : sender.trim();
-            String body = (!cleanSender.isEmpty() && !"Thông báo".equals(cleanSender) && !cleanSender.equalsIgnoreCase(appName)) ? cleanSender + ": " + message : message;
-            String createCommand = ("tạo đơn " + (cleanSender.isEmpty() ? "" : cleanSender + " ") + message).trim();
-            String historyCommand = "mở tab Lịch sử thông báo";
-            int baseCode = Math.abs((packageName + "|" + notificationId + "|" + postTime).hashCode());
-            Intent createIntent = new Intent(this, MainActivity.class);
-            createIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-            createIntent.putExtra(MainActivity.EXTRA_PENDING_VOICE_COMMAND, createCommand);
-            createIntent.putExtra(MainActivity.EXTRA_SKIP_AUTO_LISTEN, true);
-            createIntent.putExtra(MainActivity.EXTRA_ASSISTANT_TRIGGER, "proactive_notification_create");
-            PendingIntent createPending = PendingIntent.getActivity(this, baseCode, createIntent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-            Intent historyIntent = new Intent(this, MainActivity.class);
-            historyIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-            historyIntent.putExtra(MainActivity.EXTRA_PENDING_VOICE_COMMAND, historyCommand);
-            historyIntent.putExtra(MainActivity.EXTRA_SKIP_AUTO_LISTEN, true);
-            historyIntent.putExtra(MainActivity.EXTRA_ASSISTANT_TRIGGER, "proactive_notification_history");
-            PendingIntent historyPending = PendingIntent.getActivity(this, baseCode + 1, historyIntent, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-            Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                ? new Notification.Builder(this, PROACTIVE_CHANNEL_ID)
-                : new Notification.Builder(this).setPriority(Notification.PRIORITY_HIGH);
-            builder.setSmallIcon(android.R.drawable.ic_dialog_info)
-                .setContentTitle("VĨ LƯƠNG · Có thông báo công việc")
-                .setContentText(body.length() > 120 ? body.substring(0, 117) + "…" : body)
-                .setStyle(new Notification.BigTextStyle().bigText(body))
-                .setWhen(postTime)
-                .setShowWhen(true)
-                .setCategory(Notification.CATEGORY_MESSAGE)
-                .setVisibility(Notification.VISIBILITY_PRIVATE)
-                .setAutoCancel(true)
-                .setOnlyAlertOnce(true)
-                .setContentIntent(historyPending);
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                builder.addAction(new Notification.Action.Builder(Icon.createWithResource(this, android.R.drawable.ic_menu_add), "Tạo đơn", createPending).build());
-                builder.addAction(new Notification.Action.Builder(Icon.createWithResource(this, android.R.drawable.ic_menu_save), "Lưu lịch sử", historyPending).build());
-            }
-            int id = 0x56000000 ^ baseCode;
-            manager.notify(id, builder.build());
-        } catch (Exception e) {
-            Log.w(TAG, "Không thể hiện heads-up gợi ý công việc: " + e.getMessage());
+    /**
+     * Work Assistant is a separate consumer of History records. The notification
+     * listener only persists/emits messages from supported work channels; it
+     * never analyzes deposits, displays order prompts, or starts the microphone.
+     */
+    private boolean isWorkAssistantSourcePackage(String packageName, String appName) {
+        String pkg = packageName == null ? "" : packageName.toLowerCase(Locale.ROOT);
+        String label = appName == null ? "" : appName.toLowerCase(Locale.ROOT);
+        if (pkg.equals("com.zing.zalo")
+            || pkg.equals("com.facebook.orca")
+            || pkg.equals("com.facebook.mlite")
+            || pkg.equals("com.facebook.katana")
+            || pkg.equals("com.google.android.apps.messaging")
+            || pkg.equals("com.android.mms")
+            || pkg.equals("com.samsung.android.messaging")) {
+            return true;
         }
+        String bankMarkers = "acb vietcombank vietinbank bidv techcombank mbmobile mbbank tpbank vpbank agribank sacombank myvib vib hdbank seabank ocb msb shb momo zalopay viettelpay";
+        String combined = pkg + " " + label;
+        for (String marker : bankMarkers.split(" ")) {
+            if (combined.contains(marker)) return true;
+        }
+        return false;
     }
 
     @Override
     public void onNotificationPosted(StatusBarNotification sbn) {
-        if (!isReaderEnabled(this)) return;
         if (sbn == null || sbn.getNotification() == null) return;
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        boolean readerEnabled = isReaderEnabled(this);
+        boolean workAssistantEnabled = prefs.getBoolean(KEY_PROACTIVE_ASSISTANT_ENABLED, true);
+        if (!readerEnabled && !workAssistantEnabled) return;
         String pkg = sbn.getPackageName();
         if (pkg == null || pkg.equals(getPackageName())) return;
 
@@ -814,9 +769,7 @@ public class NotificationReaderService extends NotificationListenerService {
 
         Set<String> monitored = loadMonitoredPackages();
         Set<String> disabled = loadDisabledPackages();
-        if (disabled.contains(pkg)) return;
 
-        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         String readMode = prefs.getString(KEY_READ_MODE, "selected");
 
         String appName = pkg;
@@ -836,8 +789,11 @@ public class NotificationReaderService extends NotificationListenerService {
         } else {
             matchesMode = isPackageMonitored(pkg, monitored, disabled);
         }
-        boolean proactiveOnly = !matchesMode && isWorkOrCustomerNotification(appName, sender, message);
-        if (!matchesMode && !proactiveOnly) return;
+        boolean workHistorySource = workAssistantEnabled && isWorkAssistantSourcePackage(pkg, appName);
+        // Notification-reader opt-out must not hide eligible source records from the separate
+        // Work Assistant History scanner. Its own source/keyword gate runs in the JS History layer.
+        if (disabled.contains(pkg) && !workHistorySource) return;
+        if (!matchesMode && !workHistorySource) return;
 
         long now = System.currentTimeMillis();
         int notifId = sbn.getId();
@@ -856,10 +812,6 @@ public class NotificationReaderService extends NotificationListenerService {
         if (mainHandler != null) {
             mainHandler.postDelayed(() -> recentMessageCache.remove(dedupeKey, now), DEDUPE_WINDOW_MS);
         }
-        // Proactive work/customer alerts are independent from the normal notification-read filter.
-        long proactivePostTime = sbn.getPostTime() > 0 ? sbn.getPostTime() : now;
-        postProactiveWorkHeadsUp(appName, sender, message, pkg, sbn.getId(), proactivePostTime);
-
         // Keep foreground service alive so NotificationListenerService is never killed
         ensureForegroundServiceAlive(this);
 
@@ -881,20 +833,21 @@ public class NotificationReaderService extends NotificationListenerService {
             : ("Thông báo từ " + cleanApp + ". " + cleanMsg);
         recordRecentNotification(uniqueKey, notifId, postTime, pkg, cleanApp, sender, cleanMsg, logLine, spoken);
 
-        boolean ttsEnabled = prefs.getBoolean(KEY_TTS_ENABLED, true) && !"off".equals(readMode);
-        boolean proactiveWork = isWorkOrCustomerNotification(cleanApp, cleanSender, cleanMsg);
-        boolean proactiveAssistantEnabled = prefs.getBoolean(KEY_PROACTIVE_ASSISTANT_ENABLED, true);
-        boolean proactiveVoiceEnabled = prefs.getBoolean(KEY_PROACTIVE_VOICE_ENABLED, true);
-        boolean nativeProactivePrompt = proactiveWork && proactiveAssistantEnabled && proactiveVoiceEnabled && !isInProactiveQuietHours(prefs) && !shouldSuppressSpeechForDnd(this);
-        String nativeSpeechText = nativeProactivePrompt
-            ? ("Anh Lương, có thông báo công việc mới từ " + cleanApp + ". " + spoken + ". Anh có muốn tạo đơn không ạ?")
-            : spoken;
-        boolean suppressRegularReadForProactive = proactiveWork && proactiveAssistantEnabled;
-        boolean willSpeakNative = nativeProactivePrompt || (!proactiveOnly && !suppressRegularReadForProactive && ttsEnabled && !shouldSuppressSpeechForDnd(this));
-        Log.i(TAG, "Notification TTS route: proactive=" + proactiveWork
-            + ", nativePrompt=" + nativeProactivePrompt
-            + ", ttsEnabled=" + ttsEnabled
-            + ", willSpeakNative=" + willSpeakNative);
+        // This service has exactly one speech responsibility: plain notification reading.
+        // Work Assistant detection is performed later by the JS History consumer.
+        boolean ttsEnabled = readerEnabled
+            && matchesMode
+            && prefs.getBoolean(KEY_TTS_ENABLED, true)
+            && !"off".equals(readMode)
+            && !shouldSuppressSpeechForDnd(this);
+        boolean workAssistantAudioActive = prefs.getBoolean(KEY_WORK_ASSISTANT_AUDIO_ACTIVE, false);
+        boolean willSpeakNative = ttsEnabled && !workAssistantAudioActive;
+        Log.i(TAG, "NOTIFY_READ_ONLY route: readerEnabled=" + readerEnabled
+            + ", matchesReadFilter=" + matchesMode
+            + ", workHistorySource=" + workHistorySource
+            + ", workAssistantAudioActive=" + workAssistantAudioActive
+            + ", willSpeakNative=" + willSpeakNative
+            + ", workPrompt=false, micTrigger=false");
 
         // Emit to WebView/JS immediately in parallel whether app is foreground, background, or locked
         ViLuongBridgePlugin.emitNotificationEvent(
@@ -906,28 +859,19 @@ public class NotificationReaderService extends NotificationListenerService {
             sender,
             message,
             logLine,
-            willSpeakNative
+            willSpeakNative,
+            ttsEnabled
         );
 
-        // Route full notification text through AudioCoordinator FIFO chunked queue.
-        // Respects Android Do Not Disturb unless user explicitly enabled KEY_READ_DURING_DND.
+        // Plain notification TTS only. Completion never opens the microphone and never
+        // dispatches a Work Assistant action. The separate History consumer owns that flow.
         if (willSpeakNative) {
-            AudioCoordinator coordinator = AudioCoordinator.getInstance(this);
-            if (nativeProactivePrompt) {
-                coordinator.enqueueNotificationSpeech(nativeSpeechText, coordinator.isReplayBatchActive(), () -> {
-                    Runnable openReplyMic = () -> {
-                        if (ViLuongBridgePlugin.isAppInForeground()) return;
-                        KeyguardManager keyguard = (KeyguardManager) getSystemService(Context.KEYGUARD_SERVICE);
-                        boolean locked = keyguard != null && keyguard.isKeyguardLocked();
-                        FloatingBubbleService.startWakeSession(this, "", locked, "proactive_notification");
-                    };
-                    if (mainHandler != null) mainHandler.postDelayed(openReplyMic, 350L); else openReplyMic.run();
-                });
-            } else {
-                coordinator.enqueueNotificationSpeech(nativeSpeechText, coordinator.isReplayBatchActive());
-            }
-        } else if (ttsEnabled) {
-            Log.i(TAG, "Skipped notification TTS because Android Do Not Disturb is active and override toggle is OFF.");
+            final String utteranceId = "NOTIFY_READ_ONLY:" + uniqueKey;
+            AudioCoordinator.getInstance(this).enqueueNotificationSpeech(spoken, false, () ->
+                Log.i(TAG, utteranceId + " completed; read-only notification speech only.")
+            );
+        } else if (readerEnabled && matchesMode && prefs.getBoolean(KEY_TTS_ENABLED, true)) {
+            Log.i(TAG, "NOTIFY_READ_ONLY skipped: DND active or read policy suppressed speech.");
         }
     }
 

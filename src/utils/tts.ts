@@ -106,6 +106,16 @@ export const VOICE_PREVIEW_SENTENCE =
 
 export const VOICE_PERSONAS: VoicePersonaProfile[] = [
   {
+    id: 'funny_girl_offline',
+    name: 'Nữ hài hước (Offline - Mặc định)',
+    regionLabel: 'Offline · Mặc định',
+    description: 'Giọng nữ tiếng Việt ưu tiên voice offline có sẵn trên máy; nói nhanh, tươi và dí dỏm. Không cần mạng.',
+    pitch: 1.10,
+    rate: 1.12,
+    langPreference: ['vi-VN', 'vi_VN'],
+    fileName: '',
+  },
+  {
     id: 'gentle_girl',
     name: 'Nữ miền Nam nhẹ nhàng',
     regionLabel: 'Mặc định · Dễ nghe',
@@ -235,7 +245,7 @@ function markJsTtsState(
 const TTS_RATE_STORAGE_KEY = 'vl_tts_rate_cfg_v1';
 const ASSISTANT_VOLUME_STORAGE_KEY = 'vl_assistant_volume_sot_v1';
 
-let globalSpeechRate = 1.0;
+let globalSpeechRate = 1.12;
 let globalShareRateWithNotifications = true;
 
 export function clampAssistantVolume(v: number): number {
@@ -278,11 +288,11 @@ let globalTtsMeta: {
   nativeTtsEngine: string;
 } = {
   enabled: true,
-  persona: 'gentle_girl',
-  speechRate: 1.0,
+  persona: 'funny_girl_offline',
+  speechRate: 1.12,
   shareSpeechRateWithNotifications: true,
   readDuringDnd: false,
-  customPitch: 0,
+  customPitch: 1.10,
   nativeVoiceName: '',
   nativeTtsEngine: '',
 };
@@ -306,6 +316,12 @@ function loadPersistedTtsRateConfig(): void {
   }
 }
 loadPersistedTtsRateConfig();
+
+
+export function isFunnyOfflineVoicePersona(persona?: VoicePersonaId): boolean {
+  return persona === 'funny_girl_offline';
+}
+
 
 export function getGlobalAssistantVolume(): number {
   return globalAssistantVolume;
@@ -1155,13 +1171,25 @@ export function speakVietnamese(
   }
 ) {
   if (options?.enabled === false) return;
-  const cleanText = normalizeVietnameseTtsText(text || '');
-  if (!cleanText) return;
   const channel: 'assistant' | 'notification' = options?.channel || 'assistant';
   const isAlert = Boolean(options?.isAlert);
+  const personaId = options?.persona || globalTtsMeta.persona || 'funny_girl_offline';
+  let spokenText = text || '';
+  if (personaId === 'funny_girl_offline' && spokenText.trim()) {
+    const cleanForClassify = spokenText.toLowerCase();
+    if (/còn nợ|công nợ|chưa thanh toán|khoản nợ/.test(cleanForClassify) && !/^báo cáo công nợ/i.test(spokenText.trim())) {
+      spokenText = `Báo cáo công nợ, số liệu chuẩn từng đồng: ${spokenText}`;
+    } else if (/thời tiết|mưa|bão|dông|giông/.test(cleanForClassify) && !/^bản tin thời tiết/i.test(spokenText.trim())) {
+      spokenText = `Bản tin thời tiết đây, mình chủ động trước một bước: ${spokenText}`;
+    } else if (channel === 'notification' && !/^(có tin mới|báo cáo công nợ|bản tin thời tiết)/i.test(spokenText.trim())) {
+      spokenText = `Có tin mới, em báo gọn đây: ${spokenText}`;
+    }
+  }
+  const cleanText = normalizeVietnameseTtsText(spokenText);
+  if (!cleanText) return;
 
   const profile =
-    VOICE_PERSONAS.find((p) => p.id === (options?.persona || globalTtsMeta.persona || 'gentle_girl')) ||
+    VOICE_PERSONAS.find((p) => p.id === personaId) ||
     VOICE_PERSONAS[0];
   const volumePct = clampAssistantVolume(
     typeof options?.volume === 'number' && Number.isFinite(options.volume)
@@ -1178,7 +1206,9 @@ export function speakVietnamese(
           ? 1.12
           : profile.id === 'kid_cheerful'
             ? 1.06
-            : 1.0;
+            : profile.id === 'funny_girl_offline'
+              ? 1.0
+              : 1.0;
   const userRate =
     typeof options?.rate === 'number' && Number.isFinite(options.rate)
       ? Math.max(0.6, Math.min(1.6, options.rate))
@@ -1420,6 +1450,7 @@ export async function verifyDownloadedVoicePersonas(): Promise<VoicePersonaId[]>
       return verified;
     }
     for (const p of VOICE_PERSONAS) {
+      if (!p.fileName) continue;
       try {
         const stat = await Filesystem.stat({
           path: p.fileName,

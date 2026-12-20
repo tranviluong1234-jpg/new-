@@ -45,17 +45,16 @@ public class WidgetActionReceiver extends BroadcastReceiver {
 
         if (WeatherCalendarWidgetProvider.ACTION_MIC.equals(action)) {
             try {
-                AiForegroundService.loadConfig(context);
-                FloatingBubbleService.startWakeSession(context, "", false, "home_widget_mic");
-            } catch (Exception ignored) {
-                try {
-                    Intent open = new Intent(context, MainActivity.class)
-                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-                    open.putExtra(MainActivity.EXTRA_WAKE_WORD_DETECTED, true);
-                    open.putExtra(MainActivity.EXTRA_ASSISTANT_TRIGGER, "home_widget_mic_fallback");
-                    context.startActivity(open);
-                } catch (Exception ignoredAgain) {
-                }
+                Intent open = new Intent(context, MainActivity.class)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP
+                                | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+                open.putExtra(MainActivity.EXTRA_WAKE_WORD_DETECTED, true);
+                open.putExtra(MainActivity.EXTRA_ASSISTANT_TRIGGER, "widget_mic");
+                open.putExtra("open_assistant_voice", true);
+                open.putExtra("trigger_source", "widget_mic");
+                context.startActivity(open);
+            } catch (Exception error) {
+                android.util.Log.e("VLWidgetAction", "Không thể mở trợ lý từ widget microphone.", error);
             }
         }
     }

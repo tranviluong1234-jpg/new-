@@ -8,7 +8,6 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
 import android.media.AudioAttributes;
-import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.os.Build;
 import android.os.Bundle;
@@ -42,7 +41,8 @@ import java.util.concurrent.atomic.AtomicLong;
 public final class AudioCoordinator implements TextToSpeech.OnInitListener {
     private static final String TAG = "AudioCoordinator";
     private static final String DIAG_TAG = "ViLuongMicDiag";
-    private static final long POST_TTS_ECHO_COOLDOWN_MS = 400L;
+    private static final long POST_TTS_ECHO_COOLDOWN_MS = 700L;
+    private static final long POST_CALL_MIC_REARM_MS = 800L;
     private static final long JS_TTS_WATCHDOG_MS = 28000L;
     private static final long COMMAND_WATCHDOG_MS = 18000L;
     // AudioRecord may need several read/stop cycles to release the hardware input.
@@ -167,8 +167,10 @@ public final class AudioCoordinator implements TextToSpeech.OnInitListener {
     private Runnable jsTtsWatchdogRunnable;
     private Runnable ttsInitWatchdogRunnable;
     private Runnable commandWatchdogRunnable;
-    private AudioFocusRequest activeAudioFocusRequest;
-    private final AudioManager.OnAudioFocusChangeListener audioFocusChangeListener = focusChange -> {};
+    // TTS and Chromium/WebView own their own focus clients. This coordinator deliberately
+    // never requests or abandons AudioFocus: doing so created duplicate focus churn on HONOR.
+    private volatile boolean phoneCallWasActive = false;
+    private volatile long lastPhoneCallEndedAtMs = 0L;
     private PowerManager.WakeLock speechWakeLock;
     private volatile boolean processingBusy = false;
     private volatile boolean mediaPlayingBusy = false;
@@ -327,6 +329,24 @@ public final class AudioCoordinator implements TextToSpeech.OnInitListener {
     }
 
     public boolean shouldSuppressWakeAudio() {
+        final long now = System.currentTimeMillis();
+
+        // Calls and communication sessions temporarily own the microphone. Keep the
+        // background KWS loop parked until the route returns to normal, then debounce.
+        boolean callActive = isPhoneCallInProgress();
+        if (callActive) {
+            phoneCallWasActive = true;
+            return true;
+        }
+        if (phoneCallWasActive) {
+            phoneCallWasActive = false;
+            lastPhoneCallEndedAtMs = now;
+        }
+        if (lastPhoneCallEndedAtMs > 0L
+            && now - lastPhoneCallEndedAtMs < POST_CALL_MIC_REARM_MS) {
+            return true;
+        }
+
         if (wakeListenerPaused
             || !AiForegroundService.isWakeWordListeningActive()
             || commandMicBusy
@@ -337,7 +357,6 @@ public final class AudioCoordinator implements TextToSpeech.OnInitListener {
         if (isAnyTtsSpeaking()) {
             return true;
         }
-        long now = System.currentTimeMillis();
         long elapsedSinceTts = now - lastTtsEndedAtMs;
         if (lastTtsEndedAtMs > 0L && elapsedSinceTts < POST_TTS_ECHO_COOLDOWN_MS) {
             return true;
@@ -378,7 +397,6 @@ public final class AudioCoordinator implements TextToSpeech.OnInitListener {
             if (nativeTtsSpeaking && activeTtsChannel == TtsChannel.NOTIFICATION) {
                 stopCurrentUtteranceOnlyOnMain();
                 if (assistantQueue.isEmpty()) {
-                    abandonAudioFocus();
                     releaseSpeechWakeLock();
                 } else {
                     scheduleDrainSpeechQueue();
@@ -478,7 +496,6 @@ public final class AudioCoordinator implements TextToSpeech.OnInitListener {
                     Log.e(TAG, "TTS init watchdog expired permanently");
                     flushCallbacksWithFailure(assistantQueue, TtsChannel.ASSISTANT, lastTtsError);
                     flushCallbacksWithFailure(notificationQueue, TtsChannel.NOTIFICATION, lastTtsError);
-                    abandonAudioFocus();
                     releaseSpeechWakeLock();
                 }
             };
@@ -561,7 +578,6 @@ public final class AudioCoordinator implements TextToSpeech.OnInitListener {
                 lastTtsError = "Thiết bị chưa bật hoặc thiếu gói giọng nói Text-to-Speech (mã " + status + ").";
                 flushCallbacksWithFailure(assistantQueue, TtsChannel.ASSISTANT, lastTtsError);
                 flushCallbacksWithFailure(notificationQueue, TtsChannel.NOTIFICATION, lastTtsError);
-                abandonAudioFocus();
                 releaseSpeechWakeLock();
             }
         });
@@ -654,7 +670,6 @@ public final class AudioCoordinator implements TextToSpeech.OnInitListener {
                     stopCurrentUtteranceOnlyOnMain();
                 }
                 if (assistantQueue.isEmpty() && notificationQueue.isEmpty()) {
-                    abandonAudioFocus();
                     releaseSpeechWakeLock();
                 } else {
                     scheduleDrainSpeechQueue();
@@ -1056,7 +1071,6 @@ public final class AudioCoordinator implements TextToSpeech.OnInitListener {
 
         if (assistantQueue.isEmpty() && notificationQueue.isEmpty()) {
             isReplayBatchActive = false;
-            abandonAudioFocus();
             releaseSpeechWakeLock();
         } else {
             scheduleDrainSpeechQueue();
@@ -1150,7 +1164,6 @@ public final class AudioCoordinator implements TextToSpeech.OnInitListener {
             isReplayBatchActive = false;
             wakeReleasePendingForSpeech = false;
             stopCurrentUtteranceOnlyOnMain();
-            abandonAudioFocus();
             releaseSpeechWakeLock();
         });
     }
@@ -1175,7 +1188,6 @@ public final class AudioCoordinator implements TextToSpeech.OnInitListener {
                 stopCurrentUtteranceOnlyOnMain();
             }
             if (assistantQueue.isEmpty() && !nativeTtsSpeaking) {
-                abandonAudioFocus();
                 releaseSpeechWakeLock();
             } else {
                 scheduleDrainSpeechQueue();
@@ -1189,7 +1201,6 @@ public final class AudioCoordinator implements TextToSpeech.OnInitListener {
             if (nativeTtsSpeaking && activeTtsChannel == TtsChannel.ASSISTANT) {
                 stopCurrentUtteranceOnlyOnMain();
                 if (notificationQueue.isEmpty() || ttsPausedByUser) {
-                    abandonAudioFocus();
                     releaseSpeechWakeLock();
                 } else {
                     scheduleDrainSpeechQueue();
@@ -1333,7 +1344,6 @@ public final class AudioCoordinator implements TextToSpeech.OnInitListener {
         if (next == null) {
             wakeReleasePendingForSpeech = false;
             isReplayBatchActive = false;
-            abandonAudioFocus();
             releaseSpeechWakeLock();
             return;
         }
@@ -1399,7 +1409,6 @@ public final class AudioCoordinator implements TextToSpeech.OnInitListener {
             return;
         }
 
-        requestSpeechAudioFocus();
         configureTtsEngineOnMain(sharedTts, item.channel);
         acquireSpeechWakeLock();
 
@@ -1514,44 +1523,6 @@ public final class AudioCoordinator implements TextToSpeech.OnInitListener {
         }
     }
 
-    private void requestSpeechAudioFocus() {
-        try {
-            AudioManager am = (AudioManager) appContext.getSystemService(Context.AUDIO_SERVICE);
-            if (am == null) return;
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                if (activeAudioFocusRequest == null) {
-                    AudioAttributes attrs = new AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                        .build();
-                    activeAudioFocusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
-                        .setAudioAttributes(attrs)
-                        .setOnAudioFocusChangeListener(audioFocusChangeListener, mainHandler)
-                        .setAcceptsDelayedFocusGain(false)
-                        .setWillPauseWhenDucked(false)
-                        .build();
-                }
-                am.requestAudioFocus(activeAudioFocusRequest);
-            } else {
-                am.requestAudioFocus(audioFocusChangeListener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK);
-            }
-        } catch (Exception ignored) {
-        }
-    }
-
-    private void abandonAudioFocus() {
-        try {
-            AudioManager am = (AudioManager) appContext.getSystemService(Context.AUDIO_SERVICE);
-            if (am == null) return;
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && activeAudioFocusRequest != null) {
-                am.abandonAudioFocusRequest(activeAudioFocusRequest);
-            } else {
-                am.abandonAudioFocus(audioFocusChangeListener);
-            }
-        } catch (Exception ignored) {
-        }
-    }
-
     private void acquireSpeechWakeLock() {
         try {
             if (speechWakeLock == null) {
@@ -1612,7 +1583,6 @@ public final class AudioCoordinator implements TextToSpeech.OnInitListener {
                 if (hadCommand) {
                     destroyActiveRecognizerOnMain();
                     micMode = MicMode.IDLE;
-                    abandonAudioFocus();
                     logMicStep(prevSid, 12, "activity_destroy_cleanup", "recognizer destroyed on UI thread");
                 }
             }
@@ -1700,8 +1670,7 @@ public final class AudioCoordinator implements TextToSpeech.OnInitListener {
             if (nativeTtsSpeaking) {
                 stopCurrentUtteranceOnlyOnMain();
             }
-            abandonAudioFocus();
-            logMicStep(requestedLogSessionId, 3, "tts_stopped_and_focus_abandoned", "nativeSpeaking=" + nativeTtsSpeaking);
+            logMicStep(requestedLogSessionId, 3, "tts_stopped_before_mic_handoff", "nativeSpeaking=" + nativeTtsSpeaking);
 
             boolean recAvailable = SpeechRecognizer.isRecognitionAvailable(appContext);
             logMicStep(requestedLogSessionId, 4, "recognition_available_check", "available=" + recAvailable);
@@ -1727,7 +1696,6 @@ public final class AudioCoordinator implements TextToSpeech.OnInitListener {
                     commandMicBusy = false;
                     commandOwnedByBackgroundBubble = false;
                     micMode = MicMode.IDLE;
-                    abandonAudioFocus();
                     if (callback != null) {
                         callback.onError(SpeechRecognizer.ERROR_SPEECH_TIMEOUT);
                     }
@@ -1820,9 +1788,6 @@ public final class AudioCoordinator implements TextToSpeech.OnInitListener {
                             callback.onError(error);
                         }
 
-                        if (!nativeTtsSpeaking && assistantQueue.isEmpty() && notificationQueue.isEmpty()) {
-                            abandonAudioFocus();
-                        }
                         scheduleDrainSpeechQueue();
                     }
 
@@ -1848,9 +1813,6 @@ public final class AudioCoordinator implements TextToSpeech.OnInitListener {
                             callback.onEnded();
                         }
                         logMicStep(logSessionId, 12, "result_dispatched", "transcriptLen=" + text.length());
-                        if (!nativeTtsSpeaking && assistantQueue.isEmpty() && notificationQueue.isEmpty()) {
-                            abandonAudioFocus();
-                        }
                         scheduleDrainSpeechQueue();
                     }
 
@@ -1893,7 +1855,6 @@ public final class AudioCoordinator implements TextToSpeech.OnInitListener {
                 commandMicBusy = false;
                 commandOwnedByBackgroundBubble = false;
                 micMode = MicMode.IDLE;
-                abandonAudioFocus();
                 if (callback != null) {
                     callback.onError(SpeechRecognizer.ERROR_CLIENT);
                 }
@@ -1927,9 +1888,6 @@ public final class AudioCoordinator implements TextToSpeech.OnInitListener {
             }
             if (wasCommand) {
                 logMicStep(prevSid, 12, "stopped_cleanup", "onlyBg=" + onlyIfBackgroundBubble);
-                if (!nativeTtsSpeaking && assistantQueue.isEmpty() && notificationQueue.isEmpty()) {
-                    abandonAudioFocus();
-                }
                 scheduleDrainSpeechQueue();
             }
         });
@@ -1971,7 +1929,10 @@ public final class AudioCoordinator implements TextToSpeech.OnInitListener {
                         if (finished[0] || wakeSessionCounter.get() != wakeId || text == null || text.trim().isEmpty()) {
                             return;
                         }
-                        if (AiForegroundService.isExactWakeWord(text)) {
+                        // Never fire from an unstable partial transcript. Music/TTS can
+                        // transiently resemble the phrase; require the recognizer's final
+                        // closed-utterance result before confirming the wake word.
+                        if (isFinal && AiForegroundService.isExactWakeWord(text)) {
                             String remainder = AiForegroundService.extractAfterWakeWord(text);
                             if (AiForegroundService.isEndConversationCommand(remainder)) {
                                 return;
@@ -2255,4 +2216,4 @@ public final class AudioCoordinator implements TextToSpeech.OnInitListener {
         }
     }
                 }
-                                         
+

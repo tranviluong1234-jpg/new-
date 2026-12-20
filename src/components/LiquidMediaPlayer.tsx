@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { App as CapacitorApp } from '@capacitor/app';
 import {
   ExternalLink,
   EyeOff,
@@ -20,6 +21,7 @@ import {
   _clearNativeMusicState,
   getMediaPlayerState,
   markChannelPlaybackEnded,
+  consumeNativePrestartedTrack,
   MediaPlayerState,
   nextMusicTrack,
   openChannelInExternal,
@@ -43,6 +45,8 @@ import {
   nativeControlMusicPlayback,
   nativeGetMusicPlaybackState,
   nativeStartMusicPlayback,
+  canOpenYouTubeApp,
+  openYouTubeVideoInApp,
 } from '../utils/capacitorBridge';
 import { TabId } from '../types/app';
 import { AUDIO_QUALITY_OPTIONS, bestAvailableYouTubeQuality, loadMediaQualityPreference, MediaQualityMode, qualityLabel, saveMediaQualityPreference } from '../services/mediaQuality';
@@ -172,6 +176,92 @@ export const LiquidMediaPlayer: React.FC<LiquidMediaPlayerProps> = ({
   const nativeMusicTrackIdRef = useRef<string | null>(null);
   activeMusicTrackRef.current = playerState.music.currentTrack;
   isMusicPlayingRef.current = playerState.music.isPlaying;
+
+  // YouTube iframe remains in-app while foreground. Android's user-leave hint is
+  // the early signal; appStateChange is retained as a lifecycle fallback.
+  useEffect(() => {
+    if (!isNativeAndroid()) return;
+    let disposed = false;
+    let handoffPending = false;
+
+    const handoffPlayingYouTube = async () => {
+      if (disposed || handoffPending) return;
+      const track = activeMusicTrackRef.current;
+      if (!track) return;
+
+      const yt = ytPlayerRef.current;
+      let isActuallyPlaying = false;
+      let positionSec = 0;
+      try {
+        if (yt && ytReadyRef.current) {
+          isActuallyPlaying = yt.getPlayerState() === 1;
+          const current = yt.getCurrentTime();
+          if (Number.isFinite(current) && current > 0) positionSec = Math.floor(current);
+        }
+      } catch {
+        isActuallyPlaying = false;
+      }
+      if (!isActuallyPlaying || !isMusicPlayingRef.current) return;
+
+      let videoId = track.youtubeVideoId || '';
+      if (!/^[A-Za-z0-9_-]{11}$/.test(videoId) && track.externalUrl) {
+        try {
+          const url = new URL(track.externalUrl);
+          if (url.hostname === 'youtu.be') {
+            videoId = url.pathname.split('/').filter(Boolean)[0] || '';
+          } else if (/(^|\.)youtube\.com$/i.test(url.hostname)) {
+            videoId = url.searchParams.get('v') || '';
+            if (!videoId) {
+              const pathParts = url.pathname.split('/').filter(Boolean);
+              if (['shorts', 'embed', 'live'].includes(pathParts[0] || '')) videoId = pathParts[1] || '';
+            }
+          }
+        } catch {
+          videoId = '';
+        }
+      }
+      if (!/^[A-Za-z0-9_-]{11}$/.test(videoId)) return;
+
+      handoffPending = true;
+      const installed = await canOpenYouTubeApp();
+      if (disposed) return;
+      if (!installed) {
+        handoffPending = false;
+        return; // Keep the iframe and its playback state untouched when YouTube is absent.
+      }
+
+      try {
+        yt?.pauseVideo();
+      } catch {
+        // Native YouTube launch is still attempted.
+      }
+      const opened = await openYouTubeVideoInApp({ videoId, positionSec });
+      if (!opened) {
+        try { yt?.playVideo(); } catch { /* Restore the in-app stream if launch failed. */ }
+        handoffPending = false;
+        return;
+      }
+      _updateChannelTelemetry('music', { isPlaying: false, isLoading: false });
+      audioTaskManager.notifyMediaPlaybackState(false, false);
+    };
+
+    const onUserLeaveHint = () => { void handoffPlayingYouTube(); };
+    window.addEventListener('vlAppUserLeaveHint', onUserLeaveHint);
+
+    let listenerHandle: { remove: () => Promise<void> } | null = null;
+    void CapacitorApp.addListener('appStateChange', ({ isActive }) => {
+      if (!isActive) void handoffPlayingYouTube();
+    }).then((handle) => {
+      if (disposed) void handle.remove();
+      else listenerHandle = handle;
+    }).catch(() => {});
+
+    return () => {
+      disposed = true;
+      window.removeEventListener('vlAppUserLeaveHint', onUserLeaveHint);
+      if (listenerHandle) void listenerHandle.remove();
+    };
+  }, []);
 
   useEffect(() => {
     const unsubState = subscribeMediaPlayerState(setPlayerState);
@@ -340,6 +430,14 @@ export const LiquidMediaPlayer: React.FC<LiquidMediaPlayerProps> = ({
       audioTaskManager.registerMediaController(nativeController);
 
       void (async () => {
+        if (consumeNativePrestartedTrack(track.id)) {
+          // Lock-screen handler already awaited the native service start; avoid
+          // issuing a second ACTION_START_QUEUE that would restart the track.
+          const prestarted = await nativeGetMusicPlaybackState();
+          if (cancelled) return;
+          if (prestarted?.active) _applyNativeMusicState(prestarted);
+          return;
+        }
         const existing = await nativeGetMusicPlaybackState();
         if (cancelled) return;
         if (existing?.active && existing.trackId === track.id) {

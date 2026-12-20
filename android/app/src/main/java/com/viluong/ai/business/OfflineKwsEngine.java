@@ -197,13 +197,9 @@ public final class OfflineKwsEngine {
 
     private String buildGrammarJson(String customWakeKey) {
         Set<String> phrases = new LinkedHashSet<>();
+        // Keep the shipped default wake phrase exact; configured custom phrase is
+        // appended below without broad legacy aliases that increase false positives.
         phrases.add("ok trợ lý");
-        phrases.add("ô kê trợ lý");
-        phrases.add("okê trợ lý");
-        phrases.add("hey vĩ lương");
-        phrases.add("hây vĩ lương");
-        phrases.add("vĩ lương ơi");
-        phrases.add("chào vĩ lương");
         if (customWakeKey != null && customWakeKey.length() >= 2) {
             phrases.add(customWakeKey);
         }

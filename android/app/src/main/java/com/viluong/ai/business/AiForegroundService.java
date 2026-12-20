@@ -36,7 +36,7 @@ import java.text.Normalizer;
 import java.util.Locale;
 
 /**
- * Persistent 24/7 Foreground Service for background wake-word listening ("OK trợ lý" / "Hey Vĩ Lương"),
+ * Persistent 24/7 Foreground Service for background wake-word listening ("OK trợ lý"),
  * NotificationListenerService keep-alive, hardware Proximity pocket detection, and MediaSession controls.
  */
 public class AiForegroundService extends Service implements SensorEventListener {
@@ -781,59 +781,28 @@ public class AiForegroundService extends Service implements SensorEventListener 
 
     public static boolean isExactWakeWord(String transcript) {
         if (transcript == null) return false;
-        String norm = transcript
-            .toLowerCase(Locale.ROOT)
-            .replaceAll("[,.!?;:]+", " ")
-            .replaceAll("\\s+", " ")
-            .trim();
-        if (norm.isEmpty()) return false;
 
+        // Only accept a complete phrase at the beginning of the utterance. Do not
+        // treat generic speech, music lyrics, or legacy aliases as a wake command.
         String noAccent = stripAccentsLower(transcript)
             .replaceAll("[,.!?;:]+", " ")
             .replaceAll("\\s+", " ")
             .trim();
+        if (noAccent.isEmpty()) return false;
 
+        // Keep the explicit rejection for the commonly misheard politeness suffix.
         if (noAccent.equals("ok tro ly oi") || noAccent.startsWith("ok tro ly oi ")) {
             return false;
         }
 
-        String customNoAccent = stripAccentsLower(customWakeWord != null ? customWakeWord : "")
+        String customNoAccent = stripAccentsLower(customWakeWord != null ? customWakeWord : "OK trợ lý")
             .replaceAll("[,.!?;:]+", " ")
             .replaceAll("\\s+", " ")
             .trim();
-        if (customNoAccent.length() >= 2
-            && (noAccent.equals(customNoAccent) || noAccent.startsWith(customNoAccent + " "))) {
-            return true;
-        }
-
-        return norm.equals("ok trợ lý")
-            || norm.startsWith("ok trợ lý ")
-            || noAccent.equals("ok tro ly")
-            || noAccent.startsWith("ok tro ly ")
-            || noAccent.equals("o ke tro ly")
-            || noAccent.startsWith("o ke tro ly ")
-            || noAccent.equals("o ky tro ly")
-            || noAccent.startsWith("o ky tro ly ")
-            || noAccent.equals("oke tro ly")
-            || noAccent.startsWith("oke tro ly ")
-            || noAccent.equals("okay tro ly")
-            || noAccent.startsWith("okay tro ly ")
-            || noAccent.equals("okie tro ly")
-            || noAccent.startsWith("okie tro ly ")
-            || norm.equals("hey vĩ lương")
-            || norm.startsWith("hey vĩ lương ")
-            || norm.equals("hây vĩ lương")
-            || norm.startsWith("hây vĩ lương ")
-            || noAccent.equals("hey vi luong")
-            || noAccent.startsWith("hey vi luong ")
-            || noAccent.equals("hay vi luong")
-            || noAccent.startsWith("hay vi luong ")
-            || noAccent.equals("ay vi luong")
-            || noAccent.startsWith("ay vi luong ")
-            || noAccent.equals("chao vi luong")
-            || noAccent.startsWith("chao vi luong ")
-            || noAccent.equals("vi luong oi")
-            || noAccent.startsWith("vi luong oi ");
+        boolean configuredPhraseMatches = customNoAccent.length() >= 2
+            && (noAccent.equals(customNoAccent) || noAccent.startsWith(customNoAccent + " "));
+        boolean defaultPhraseMatches = noAccent.equals("ok tro ly") || noAccent.startsWith("ok tro ly ");
+        return configuredPhraseMatches || defaultPhraseMatches;
     }
 
     public static String extractAfterWakeWord(String transcript) {

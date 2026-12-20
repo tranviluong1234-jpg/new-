@@ -10,12 +10,15 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.ServiceInfo;
 import android.media.AudioAttributes;
+import android.media.AudioFocusRequest;
+import android.media.AudioManager;
 import android.media.MediaPlayer;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.net.wifi.WifiManager;
 import android.util.Log;
 
 import androidx.core.app.NotificationCompat;
@@ -63,6 +66,14 @@ public final class NativeMusicPlaybackService extends Service {
     public static final String EXTRA_BY_USER = "by_user";
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private AudioManager audioManager;
+    private AudioFocusRequest audioFocusRequest;
+    private AudioManager.OnAudioFocusChangeListener audioFocusChangeListener;
+    private WifiManager.WifiLock playbackWifiLock;
+    private boolean audioFocusRequested = false;
+    private boolean audioFocusHeld = false;
+    private boolean audioFocusPending = false;
+    private boolean duckedForFocus = false;
     private final List<Track> queue = new ArrayList<>();
     private MediaPlayer player;
     private MediaSessionCompat mediaSession;
@@ -130,6 +141,17 @@ public final class NativeMusicPlaybackService extends Service {
             @Override public void onSeekTo(long pos) { seekTo(pos); }
         });
         mediaSession.setActive(true);
+        audioManager = (AudioManager) getSystemService(AUDIO_SERVICE);
+        audioFocusChangeListener = focusChange -> mainHandler.post(() -> handleAudioFocusChange(focusChange));
+        WifiManager wifiManager = (WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE);
+        if (wifiManager != null) {
+            try {
+                playbackWifiLock = wifiManager.createWifiLock(WifiManager.WIFI_MODE_FULL, "VILUONG::NativeMusicWifi");
+                playbackWifiLock.setReferenceCounted(false);
+            } catch (Exception error) {
+                Log.w(TAG, "WiFi lock unavailable: " + error.getMessage());
+            }
+        }
         PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
         if (pm != null) {
             playbackWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "VILUONG::NativeMusicPlayback");
@@ -142,6 +164,12 @@ public final class NativeMusicPlaybackService extends Service {
         ensureForegroundNotification();
         String action = intent != null ? intent.getAction() : null;
         Log.i(TAG, "onStartCommand action=" + (action == null ? "RESTART" : action));
+        // Notification/lock-screen controls can cold-start this service after the OS
+        // reclaimed its process. Restore the persisted queue before applying the action.
+        if (action != null && !ACTION_START_QUEUE.equals(action) && !ACTION_STOP.equals(action)
+            && queue.isEmpty() && currentIndex < 0) {
+            restorePersistedQueue();
+        }
         if (ACTION_START_QUEUE.equals(action)) {
             loadQueue(intent.getStringExtra(EXTRA_QUEUE_JSON), intent.getIntExtra(EXTRA_START_INDEX, 0));
             volume = clampVolume(intent.getIntExtra(EXTRA_VOLUME, volume));
@@ -245,12 +273,11 @@ public final class NativeMusicPlaybackService extends Service {
                     try { mp.seekTo((int) Math.min(pendingSeekMs, duration)); } catch (Exception ignored) { }
                 }
                 if (playWhenReady) {
-                    try {
-                        mp.start();
-                        acquirePlaybackWakeLock();
-                        Log.i(TAG, "PLAYING trackId=" + track.id + " title=" + track.title);
-                    } catch (Exception error) {
-                        lastError = "Không thể bắt đầu phát nhạc: " + error.getMessage();
+                    if (requestPlaybackAudioFocus()) {
+                        startPreparedPlayer(mp, track);
+                    } else if (!audioFocusPending) {
+                        playWhenReady = false;
+                        lastError = "Thiết bị đang ưu tiên phiên âm thanh khác; chưa thể phát nhạc.";
                         releasePlaybackWakeLock();
                     }
                 }
@@ -269,6 +296,7 @@ public final class NativeMusicPlaybackService extends Service {
                     playWhenReady = false;
                     try { if (player == mp && prepared) mp.seekTo(0); } catch (Exception ignored) { }
                     releasePlaybackWakeLock();
+                    abandonPlaybackAudioFocus();
                     persistState();
                     updateSessionAndNotification(true);
                     emitState(true, null);
@@ -281,6 +309,7 @@ public final class NativeMusicPlaybackService extends Service {
                 prepared = false;
                 if (player == mp) releasePlayer();
                 releasePlaybackWakeLock();
+                abandonPlaybackAudioFocus();
                 persistState();
                 updateSessionAndNotification(true);
                 emitState(true, lastError);
@@ -295,6 +324,8 @@ public final class NativeMusicPlaybackService extends Service {
             prepared = false;
             playWhenReady = false;
             releasePlayer();
+            releasePlaybackWakeLock();
+            abandonPlaybackAudioFocus();
             persistState();
             updateSessionAndNotification(true);
             emitState(true, lastError);
@@ -308,12 +339,11 @@ public final class NativeMusicPlaybackService extends Service {
             return;
         }
         if (prepared) {
-            try {
-                if (getDuration() > 0L && getCurrentPosition() >= getDuration()) player.seekTo(0);
-                player.start();
-                acquirePlaybackWakeLock();
-            } catch (Exception error) {
-                lastError = "Không thể tiếp tục phát nhạc: " + error.getMessage();
+            if (requestPlaybackAudioFocus()) {
+                if (getDuration() > 0L && getCurrentPosition() >= getDuration()) {
+                    try { player.seekTo(0); } catch (Exception ignored) { }
+                }
+                startPreparedPlayer(player, queue.get(currentIndex));
             }
         }
         persistState();
@@ -331,6 +361,7 @@ public final class NativeMusicPlaybackService extends Service {
             } catch (Exception ignored) { }
         }
         releasePlaybackWakeLock();
+        abandonPlaybackAudioFocus();
         Log.i(TAG, "PAUSED byUser=" + byUser + " trackIndex=" + currentIndex);
         persistState();
         updateSessionAndNotification(true);
@@ -371,9 +402,7 @@ public final class NativeMusicPlaybackService extends Service {
 
     private void setVolume(int value) {
         volume = clampVolume(value);
-        if (player != null) {
-            try { player.setVolume(volume / 100f, volume / 100f); } catch (Exception ignored) { }
-        }
+        applyPlayerVolume();
         persistState();
         emitState(false, null);
     }
@@ -385,6 +414,7 @@ public final class NativeMusicPlaybackService extends Service {
         mainHandler.removeCallbacks(progressTicker);
         releasePlayer();
         releasePlaybackWakeLock();
+        abandonPlaybackAudioFocus();
         queue.clear();
         currentIndex = -1;
         pendingSeekMs = 0L;
@@ -448,6 +478,14 @@ public final class NativeMusicPlaybackService extends Service {
         } catch (Exception error) {
             Log.w(TAG, "Playback WakeLock unavailable: " + error.getMessage());
         }
+        try {
+            if (playbackWifiLock != null && !playbackWifiLock.isHeld()) {
+                playbackWifiLock.acquire(6L * 60L * 60L * 1000L);
+                Log.i(TAG, "WIFI_LOCK acquired for active network stream");
+            }
+        } catch (Exception error) {
+            Log.w(TAG, "Playback WiFiLock unavailable: " + error.getMessage());
+        }
     }
 
     private void releasePlaybackWakeLock() {
@@ -456,8 +494,136 @@ public final class NativeMusicPlaybackService extends Service {
                 playbackWakeLock.release();
                 Log.i(TAG, "PARTIAL_WAKE_LOCK released");
             }
+        } catch (Exception ignored) { }
+        try {
+            if (playbackWifiLock != null && playbackWifiLock.isHeld()) {
+                playbackWifiLock.release();
+                Log.i(TAG, "WIFI_LOCK released");
+            }
+        } catch (Exception ignored) { }
+    }
+
+    private boolean requestPlaybackAudioFocus() {
+        if (audioManager == null) return true;
+        if (audioFocusRequested) return audioFocusHeld || audioFocusPending;
+        try {
+            final int result;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                if (audioFocusRequest == null) {
+                    audioFocusRequest = new AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                        .setAudioAttributes(new AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                            .build())
+                        .setAcceptsDelayedFocusGain(true)
+                        .setWillPauseWhenDucked(true)
+                        .setOnAudioFocusChangeListener(audioFocusChangeListener, mainHandler)
+                        .build();
+                }
+                result = audioManager.requestAudioFocus(audioFocusRequest);
+            } else {
+                result = audioManager.requestAudioFocus(audioFocusChangeListener,
+                    AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN);
+            }
+            audioFocusHeld = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
+            audioFocusPending = result == AudioManager.AUDIOFOCUS_REQUEST_DELAYED;
+            audioFocusRequested = audioFocusHeld || audioFocusPending;
+            if (!audioFocusHeld && !audioFocusPending) {
+                Log.w(TAG, "AudioFocus denied result=" + result);
+            }
+            return audioFocusHeld;
+        } catch (Exception error) {
+            Log.e(TAG, "AudioFocus request failed", error);
+            audioFocusRequested = false;
+            audioFocusHeld = false;
+            audioFocusPending = false;
+            return false;
         }
-        catch (Exception ignored) { }
+    }
+
+    private void abandonPlaybackAudioFocus() {
+        if (audioManager == null || !audioFocusRequested) return;
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && audioFocusRequest != null) {
+                audioManager.abandonAudioFocusRequest(audioFocusRequest);
+            } else if (audioFocusChangeListener != null) {
+                audioManager.abandonAudioFocus(audioFocusChangeListener);
+            }
+        } catch (Exception error) {
+            Log.w(TAG, "AudioFocus abandon failed: " + error.getMessage());
+        }
+        audioFocusRequested = false;
+        audioFocusHeld = false;
+        audioFocusPending = false;
+        duckedForFocus = false;
+        applyPlayerVolume();
+    }
+
+    private void handleAudioFocusChange(int focusChange) {
+        Log.i(TAG, "AudioFocus changed=" + focusChange + " playWhenReady=" + playWhenReady);
+        if (focusChange == AudioManager.AUDIOFOCUS_GAIN) {
+            audioFocusHeld = true;
+            audioFocusPending = false;
+            duckedForFocus = false;
+            applyPlayerVolume();
+            if (playWhenReady && prepared && player != null && !isPlaying()) {
+                startPreparedPlayer(player, currentIndex >= 0 && currentIndex < queue.size() ? queue.get(currentIndex) : null);
+            }
+            return;
+        }
+        if (focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK) {
+            duckedForFocus = true;
+            applyPlayerVolume();
+            updateSessionAndNotification(true);
+            return;
+        }
+        if (focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
+            audioFocusHeld = false;
+            if (player != null && prepared && isPlaying()) {
+                try { player.pause(); } catch (Exception ignored) { }
+                releasePlaybackWakeLock();
+            }
+            // Keep playWhenReady=true. AUDIOFOCUS_GAIN resumes this same native session.
+            updateSessionAndNotification(true);
+            persistState();
+            return;
+        }
+        if (focusChange == AudioManager.AUDIOFOCUS_LOSS) {
+            playWhenReady = false;
+            if (player != null && prepared && isPlaying()) {
+                try { player.pause(); } catch (Exception ignored) { }
+            }
+            releasePlaybackWakeLock();
+            abandonPlaybackAudioFocus();
+            persistState();
+            updateSessionAndNotification(true);
+        }
+    }
+
+    private void startPreparedPlayer(MediaPlayer target, Track track) {
+        if (target == null || player != target || !prepared || !playWhenReady) return;
+        try {
+            applyPlayerVolume();
+            if (!target.isPlaying()) target.start();
+            acquirePlaybackWakeLock();
+            Log.i(TAG, "PLAYING trackId=" + (track == null ? "unknown" : track.id)
+                + " title=" + (track == null ? "unknown" : track.title));
+            persistState();
+            updateSessionAndNotification(true);
+            scheduleProgressTicker();
+        } catch (Exception error) {
+            lastError = "Không thể bắt đầu phát nhạc: " + error.getMessage();
+            releasePlaybackWakeLock();
+            Log.e(TAG, lastError, error);
+        }
+    }
+
+    private void applyPlayerVolume() {
+        if (player == null) return;
+        try {
+            float effective = (volume / 100f) * (duckedForFocus ? 0.20f : 1.0f);
+            player.setVolume(effective, effective);
+        } catch (Exception ignored) { }
     }
 
     private void scheduleProgressTicker() {
@@ -613,6 +779,11 @@ public final class NativeMusicPlaybackService extends Service {
         mainHandler.removeCallbacksAndMessages(null);
         releasePlayer();
         releasePlaybackWakeLock();
+        abandonPlaybackAudioFocus();
+        if (playbackWifiLock != null) {
+            try { if (playbackWifiLock.isHeld()) playbackWifiLock.release(); } catch (Exception ignored) { }
+            playbackWifiLock = null;
+        }
         if (mediaSession != null) {
             try { mediaSession.setActive(false); mediaSession.release(); } catch (Exception ignored) { }
             mediaSession = null;

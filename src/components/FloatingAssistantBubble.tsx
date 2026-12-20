@@ -54,6 +54,10 @@ interface FloatingAssistantBubbleProps {
   onMicDenied?: () => void;
   triggerWakeTestSignal?: number;
   triggerWakeRemainder?: string;
+  triggerWakeWindowMs?: number;
+  cancelWakeWindowSignal?: number;
+  onTriggerWakeWindowCommand?: (commandText: string) => boolean;
+  onTriggerWakeWindowFinished?: () => void;
   hideBubbleVisual?: boolean;
 }
 
@@ -210,6 +214,10 @@ export const FloatingAssistantBubble: React.FC<FloatingAssistantBubbleProps> = (
   onMicDenied,
   triggerWakeTestSignal,
   triggerWakeRemainder,
+  triggerWakeWindowMs,
+  cancelWakeWindowSignal,
+  onTriggerWakeWindowCommand,
+  onTriggerWakeWindowFinished,
   hideBubbleVisual = false,
 }) => {
   const [pos, setPos] = useState<{ x: number; y: number }>(() => {
@@ -263,6 +271,9 @@ export const FloatingAssistantBubble: React.FC<FloatingAssistantBubbleProps> = (
   const wakeRestartTimerRef = useRef<number | null>(null);
   const cmdRestartTimerRef = useRef<number | null>(null);
   const silenceTimerRef = useRef<number | null>(null);
+  const listenWindowDeadlineRef = useRef<number | null>(null);
+  const triggerWakeWindowMsRef = useRef<number | undefined>(triggerWakeWindowMs);
+  triggerWakeWindowMsRef.current = triggerWakeWindowMs;
   const holdTimerRef = useRef<number | null>(null);
 
   const sessionActiveRef = useRef(false);
@@ -316,6 +327,7 @@ export const FloatingAssistantBubble: React.FC<FloatingAssistantBubbleProps> = (
       window.clearTimeout(silenceTimerRef.current);
       silenceTimerRef.current = null;
     }
+    listenWindowDeadlineRef.current = null;
     if (twoStepRef.current.timer) {
       window.clearTimeout(twoStepRef.current.timer);
       twoStepRef.current = { active: false, timer: null };
@@ -426,10 +438,11 @@ export const FloatingAssistantBubble: React.FC<FloatingAssistantBubbleProps> = (
     if (micPaused || pocketPaused) return;
     setBubbleHiddenByUser(false);
     if (triggerWakeRemainder && triggerWakeRemainder.trim().length > 2) {
-      startQuickListen({ prefilled: triggerWakeRemainder.trim(), wakeWordDetected: true });
+      startQuickListen({ prefilled: triggerWakeRemainder.trim(), wakeWordDetected: true, durationMs: triggerWakeWindowMsRef.current });
     } else {
-      startQuickListen({ wakeWordDetected: true });
+      startQuickListen({ wakeWordDetected: true, durationMs: triggerWakeWindowMsRef.current });
     }
+  // Duration updates alone must never replay an already-consumed trigger signal.
   }, [triggerWakeTestSignal, triggerWakeRemainder, micPaused, pocketPaused]);
 
   const getSpeechRecCtor = () => createUnifiedSpeechRecCtor();
@@ -440,6 +453,7 @@ export const FloatingAssistantBubble: React.FC<FloatingAssistantBubbleProps> = (
       window.clearTimeout(silenceTimerRef.current);
       silenceTimerRef.current = null;
     }
+    if (!preserveInactivityTimer) listenWindowDeadlineRef.current = null;
     if (cmdRestartTimerRef.current) {
       window.clearTimeout(cmdRestartTimerRef.current);
       cmdRestartTimerRef.current = null;
@@ -493,6 +507,13 @@ export const FloatingAssistantBubble: React.FC<FloatingAssistantBubbleProps> = (
   };
 
   useEffect(() => {
+    if (!cancelWakeWindowSignal || listenWindowDeadlineRef.current === null) return;
+    // Cancel only the fixed Work Assistant confirmation listener, not wake-word or media.
+    listenWindowDeadlineRef.current = null;
+    endAssistantSession({ dismissLock: false });
+  }, [cancelWakeWindowSignal]);
+
+  useEffect(() => {
     if (!assistantEnabled && sessionActiveRef.current) {
       endAssistantSession({ dismissLock: isScreenLocked });
     }
@@ -512,9 +533,16 @@ export const FloatingAssistantBubble: React.FC<FloatingAssistantBubbleProps> = (
     if (silenceTimerRef.current) {
       window.clearTimeout(silenceTimerRef.current);
     }
+    const fixedDeadline = listenWindowDeadlineRef.current;
+    const timeoutMs = fixedDeadline !== null
+      ? Math.max(0, fixedDeadline - Date.now())
+      : 7500;
     silenceTimerRef.current = window.setTimeout(() => {
       const missed = !receivedSpeechRef.current;
+      const workWindowEnded = listenWindowDeadlineRef.current !== null;
+      listenWindowDeadlineRef.current = null;
       endAssistantSession({ dismissLock: isScreenLocked });
+      if (workWindowEnded) onTriggerWakeWindowFinished?.();
       if (missed) {
         const nextMiss = missCountRef.current + 1;
         missCountRef.current = nextMiss;
@@ -526,7 +554,7 @@ export const FloatingAssistantBubble: React.FC<FloatingAssistantBubbleProps> = (
           onSpeakLockMessage?.(msg);
         }
       }
-    }, 7500);
+    }, timeoutMs);
   };
 
   const routeCommandWithLockPrivacy = async (cmd: string) => {
@@ -565,10 +593,22 @@ export const FloatingAssistantBubble: React.FC<FloatingAssistantBubbleProps> = (
     onCommandDetected(cmd);
   };
 
-  const startQuickListen = async (opts?: { prefilled?: string; wakeWordDetected?: boolean }) => {
-    if (!assistantEnabled || micPaused || pocketPaused || hideBubbleVisual) return;
+  const startQuickListen = async (opts?: { prefilled?: string; wakeWordDetected?: boolean; durationMs?: number }) => {
+    // Work Assistant confirmation is allowed to use the unified native recognizer even
+    // while the native orb owns the visual bubble. This does not create a second orb;
+    // it only opens the fixed, explicitly requested 10-second answer window.
+    const isWorkAssistantConfirmationWindow =
+      typeof opts?.durationMs === 'number' &&
+      opts.durationMs > 0 &&
+      Boolean(onTriggerWakeWindowCommand && onTriggerWakeWindowFinished);
+    if (!assistantEnabled || micPaused || pocketPaused || (hideBubbleVisual && !isWorkAssistantConfirmationWindow)) return;
     if (!isForegroundRef.current || document.hidden) return;
     if (isActivelyListeningRef.current) return;
+
+    listenWindowDeadlineRef.current =
+      typeof opts?.durationMs === 'number' && opts.durationMs > 0
+        ? Date.now() + Math.min(30_000, opts.durationMs)
+        : null;
 
     setBubbleHiddenByUser(false);
     sessionActiveRef.current = true;
@@ -626,7 +666,10 @@ export const FloatingAssistantBubble: React.FC<FloatingAssistantBubbleProps> = (
       await requestAecMicrophone();
     }
     if (!isForegroundRef.current || document.hidden) return;
-    audioTaskManager.beginListening(true);
+    // Work Assistant confirmation must not pause/tear down the active media session.
+    // Duck only registered in-app media for these 10 seconds; ordinary assistant
+    // listening retains its original pause behavior.
+    audioTaskManager.beginListening(!isWorkAssistantConfirmationWindow);
 
     isActivelyListeningRef.current = true;
     receivedSpeechRef.current = false;
@@ -689,12 +732,24 @@ export const FloatingAssistantBubble: React.FC<FloatingAssistantBubbleProps> = (
               endAssistantSession({ dismissLock: isScreenLocked });
               return;
             }
+            // Work Assistant's confirmation window is a hard 10-second capture window.
+            // Capture the first answer, but keep the recognizer alive until its deadline.
+            if (listenWindowDeadlineRef.current !== null && onTriggerWakeWindowCommand?.(cmd)) {
+              resetSilenceTimer();
+              return;
+            }
             stopListening();
             routeCommandWithLockPrivacy(cmd);
           }
         };
 
         rec.onerror = (ev?: { error?: string; message?: string }) => {
+          const fixedWindowActive = listenWindowDeadlineRef.current !== null && Date.now() < (listenWindowDeadlineRef.current || 0);
+          if (fixedWindowActive && (ev?.error === 'no-speech' || ev?.error === 'aborted')) {
+            cmdRecRef.current = null;
+            cmdRestartTimerRef.current = window.setTimeout(() => launchQuickRecognizer(), 250);
+            return;
+          }
           stopListening(true);
           if (ev?.error === 'unavailable') {
             setSpeechUnavailable(true);
@@ -712,6 +767,12 @@ export const FloatingAssistantBubble: React.FC<FloatingAssistantBubbleProps> = (
         };
 
         rec.onend = () => {
+          const fixedWindowActive = listenWindowDeadlineRef.current !== null && Date.now() < (listenWindowDeadlineRef.current || 0);
+          if (fixedWindowActive && isActivelyListeningRef.current && isForegroundRef.current && !document.hidden) {
+            cmdRecRef.current = null;
+            cmdRestartTimerRef.current = window.setTimeout(() => launchQuickRecognizer(), 250);
+            return;
+          }
           if (isNativeAndroid()) {
             stopListening(true);
             resetSilenceTimer();
@@ -731,6 +792,12 @@ export const FloatingAssistantBubble: React.FC<FloatingAssistantBubbleProps> = (
 
         rec.start();
       } catch {
+        const fixedWindowActive = listenWindowDeadlineRef.current !== null && Date.now() < (listenWindowDeadlineRef.current || 0);
+        if (fixedWindowActive && isActivelyListeningRef.current) {
+          cmdRecRef.current = null;
+          cmdRestartTimerRef.current = window.setTimeout(() => launchQuickRecognizer(), 300);
+          return;
+        }
         stopListening(true);
         setSpeechUnavailable(true);
         resetSilenceTimer();

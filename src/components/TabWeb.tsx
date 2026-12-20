@@ -44,10 +44,11 @@ import {
   toggleVideoPlayPause,
 } from '../services/mediaPlayerStore';
 import { openMediaExternalOption } from '../services/mediaSearchService';
+import { lookupPlacesPublic } from '../services/publicWebLookup';
 import { bestAvailableYouTubeQuality, loadMediaQualityPreference, MediaQualityMode, qualityLabel, saveMediaQualityPreference, VIDEO_QUALITY_OPTIONS, youtubeQualityForMode } from '../services/mediaQuality';
 import { registerFullscreenPlayerCloser, showFloatingToast } from '../services/toastBus';
 import { openDeepLink } from '../utils/assistantEngine';
-import { nativeDownloadDirectMediaUrl, nativeGetVideoScreenBrightness, nativeSetImmersiveVideoMode, nativeSetMediaFullscreenActive, nativeSetVideoOrientation, nativeSetVideoScreenBrightness } from '../utils/capacitorBridge';
+import { nativeDownloadDirectMediaUrl, nativeGetSystemVolume, nativeSetSystemVolume, nativeGetVideoScreenBrightness, nativeSetImmersiveVideoMode, nativeSetMediaFullscreenActive, nativeSetVideoOrientation, nativeSetVideoScreenBrightness } from '../utils/capacitorBridge';
 import { registerBackModalHandler } from '../utils/backNavigation';
 import {
   AssistantMiniBrowser,
@@ -71,6 +72,7 @@ export interface ActiveEmbedState {
   expanded: boolean;
   gpsCoords?: { lat: number; lon: number };
   gpsStatusNote?: string;
+  placeError?: string;
 }
 
 interface TabWebProps {
@@ -109,11 +111,15 @@ export const TabWeb: React.FC<TabWebProps> = ({
   const [isDucked, setIsDucked] = useState<boolean>(() =>
     audioTaskManager.isDucked()
   );
+  const [placeRetrying, setPlaceRetrying] = useState(false);
   const [videoFullscreen, setVideoFullscreen] = useState(false);
   const [videoFitMode, setVideoFitMode] = useState<'contain' | 'cover'>('contain');
   const [videoOrientationMode, setVideoOrientationMode] = useState<'landscape' | 'auto'>('landscape');
   const [videoHud, setVideoHud] = useState<{ text: string; kind: 'seek' | 'brightness' | 'volume'; value?: number } | null>(null);
   const [videoBrightness, setVideoBrightness] = useState(100);
+  const [videoSystemVolume, setVideoSystemVolume] = useState(70);
+  const [videoControlsVisible, setVideoControlsVisible] = useState(true);
+  const videoControlsTimerRef = useRef<number | null>(null);
   const [videoQuality, setVideoQuality] = useState<MediaQualityMode>(() => loadMediaQualityPreference('video'));
   const [videoAvailableQualities, setVideoAvailableQualities] = useState<string[]>([]);
   const [videoQualityNote, setVideoQualityNote] = useState('');
@@ -266,12 +272,14 @@ export const TabWeb: React.FC<TabWebProps> = ({
         iconAnchor: [9, 9],
       }) }).addTo(map).bindPopup('Vị trí GPS hiện tại');
     }
+    const placeMarkerPoints: L.LatLngExpression[] = [];
     (activeEmbed.placeCards || []).forEach((place) => {
       const match = place.directionsQuery.match(/^\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*$/);
       if (!match) return;
       const lat = Number(match[1]);
       const lon = Number(match[2]);
       if (Number.isFinite(lat) && Number.isFinite(lon)) {
+        placeMarkerPoints.push([lat, lon]);
         L.marker([lat, lon], { icon: L.divIcon({
           className: 'vl-web-map-marker',
           html: '<span style="display:block;width:22px;height:22px;border-radius:50% 50% 50% 0;transform:rotate(-45deg);background:linear-gradient(135deg,#9333ea,#db2777);border:2px solid #fff;box-shadow:0 3px 10px rgba(15,23,42,.35)"></span>',
@@ -280,6 +288,11 @@ export const TabWeb: React.FC<TabWebProps> = ({
         }) }).addTo(map).bindPopup(place.name);
       }
     });
+    if (placeMarkerPoints.length > 0) {
+      const points: L.LatLngExpression[] = [...placeMarkerPoints];
+      if (gps) points.push([gps.lat, gps.lon]);
+      map.fitBounds(L.latLngBounds(points), { padding: [28, 28], maxZoom: 15 });
+    }
 
     const resizeTimer = window.setTimeout(() => map.invalidateSize(), 120);
     return () => {
@@ -377,6 +390,45 @@ export const TabWeb: React.FC<TabWebProps> = ({
     }
   }, [isTabActive, playerState.video.currentTrack]);
 
+  const resetVideoControlsTimer = () => {
+    setVideoControlsVisible(true);
+    if (videoControlsTimerRef.current !== null) window.clearTimeout(videoControlsTimerRef.current);
+    if (videoFullscreen) {
+      videoControlsTimerRef.current = window.setTimeout(() => setVideoControlsVisible(false), 5000);
+    }
+  };
+
+  // Hide every fullscreen control layer after five seconds; hardware media volume
+  // is sampled independently from the assistant's app-level volume controls.
+  useEffect(() => {
+    if (!videoFullscreen) {
+      if (videoControlsTimerRef.current !== null) window.clearTimeout(videoControlsTimerRef.current);
+      videoControlsTimerRef.current = null;
+      setVideoControlsVisible(true);
+      return;
+    }
+    resetVideoControlsTimer();
+    let cancelled = false;
+    const syncSystemVolume = async () => {
+      const result = await nativeGetSystemVolume('media');
+      if (cancelled || result?.ok !== true || typeof result.value !== 'number') return;
+      setVideoSystemVolume(result.value);
+    };
+    void syncSystemVolume();
+    const volumePoll = window.setInterval(() => { void syncSystemVolume(); }, 500);
+    return () => {
+      cancelled = true;
+      window.clearInterval(volumePoll);
+      if (videoControlsTimerRef.current !== null) window.clearTimeout(videoControlsTimerRef.current);
+      videoControlsTimerRef.current = null;
+    };
+  }, [videoFullscreen]);
+
+  useEffect(() => {
+    if (!videoFullscreen || !playerState.video.isPlaying) return;
+    resetVideoControlsTimer();
+  }, [videoFullscreen, playerState.video.isPlaying]);
+
   // Immersive system UI and screen brightness are restored when the player exits.
   useEffect(() => {
     if (!videoFullscreen) {
@@ -387,7 +439,7 @@ export const TabWeb: React.FC<TabWebProps> = ({
     document.body.classList.add('vl-video-immersive');
     void nativeSetImmersiveVideoMode(true);
     void nativeSetMediaFullscreenActive(true);
-    void nativeGetVideoScreenBrightness().then((value) => { if (value !== null) setVideoBrightness(value); });
+    void nativeGetVideoScreenBrightness().then((value) => { if (value !== null) { setVideoBrightness(value); gestureRef.current.startBrightness = value; } });
     return () => {
       document.documentElement.classList.remove('vl-video-immersive');
       document.body.classList.remove('vl-video-immersive');
@@ -426,11 +478,12 @@ export const TabWeb: React.FC<TabWebProps> = ({
 
   const handleVideoGestureStart = (event: React.TouchEvent<HTMLDivElement>) => {
     if (!videoFullscreen || !event.touches.length) return;
+    resetVideoControlsTimer();
     const touch = event.touches[0];
     gestureRef.current = {
       startX: touch.clientX, startY: touch.clientY, lastX: touch.clientX, lastY: touch.clientY,
       mode: 'pending', startTime: video.currentTimeSec || 0, startBrightness: videoBrightness,
-      startVolume: audioTaskManager.getSavedMediaVolume(), moved: false,
+      startVolume: videoSystemVolume, moved: false,
     };
   };
 
@@ -459,9 +512,9 @@ export const TabWeb: React.FC<TabWebProps> = ({
       showVideoHud(`Độ sáng ${next}%`, 'brightness', next);
     } else if (g.mode === 'volume') {
       const next = Math.max(0, Math.min(100, Math.round(g.startVolume - dy / Math.max(1, window.innerHeight) * 100)));
-      audioTaskManager.setUserMediaVolume(next);
-      applyVolumeToVideoEngine(audioTaskManager.getEffectiveMediaVolume());
-      showVideoHud(`Âm lượng media ${next}%`, 'volume', next);
+      setVideoSystemVolume(next);
+      void nativeSetSystemVolume('media', next);
+      showVideoHud(`Âm lượng thiết bị ${next}%`, 'volume', next);
     }
     g.lastX = touch.clientX;
     g.lastY = touch.clientY;
@@ -482,6 +535,8 @@ export const TabWeb: React.FC<TabWebProps> = ({
         lastVideoTapRef.current = null;
       } else {
         lastVideoTapRef.current = { at: now, x };
+        setVideoControlsVisible(true);
+        resetVideoControlsTimer();
       }
     }
     gestureRef.current.mode = 'pending';
@@ -1003,8 +1058,8 @@ export const TabWeb: React.FC<TabWebProps> = ({
       {videoPortalHost && (showMediaPlayer || videoFullscreen) && (videoTrack || videoFullscreen) ? createPortal(
         <section
           aria-label="Trình xem video"
-          className={videoFullscreen ? 'fixed inset-0 z-[2147483000] m-0 flex h-[100dvh] min-h-[100dvh] w-screen max-w-none flex-col justify-center overflow-hidden rounded-none border-0 bg-black p-0 pointer-events-auto' : 'app-card p-4 space-y-3.5 border border-purple-300/60'}
-          style={videoFullscreen ? { position: 'fixed', inset: 0, width: '100vw', height: '100dvh', minHeight: '100dvh', maxWidth: 'none', margin: 0, padding: 0, border: 0, borderRadius: 0, background: '#000', zIndex: 2147483000, overflow: 'hidden', pointerEvents: 'auto', transform: 'none', filter: 'none', display: 'flex', flexDirection: 'column' } : undefined}
+          className={videoFullscreen ? 'fixed inset-0 z-[2147483000] m-0 block h-[100dvh] min-h-[100dvh] w-screen max-w-none overflow-hidden rounded-none border-0 bg-black p-0 pointer-events-auto' : 'app-card p-4 space-y-3.5 border border-purple-300/60'}
+          style={videoFullscreen ? { position: 'fixed', inset: 0, width: '100vw', height: '100dvh', minHeight: '100dvh', maxWidth: 'none', margin: 0, padding: 0, border: 0, borderRadius: 0, background: '#000', zIndex: 2147483000, overflow: 'hidden', pointerEvents: 'auto', transform: 'none', filter: 'none', display: 'block' } : undefined}
         >
           {videoTrack ? (<>
 
@@ -1037,36 +1092,44 @@ export const TabWeb: React.FC<TabWebProps> = ({
             <div
               className={
                 videoFullscreen
-                  ? 'relative z-[2147483000] flex h-full min-h-0 w-full flex-1 flex-col justify-center overflow-hidden bg-black p-0'
+                  ? 'absolute inset-0 z-[2147483000] h-full min-h-0 w-full overflow-hidden bg-black p-0'
                   : 'relative w-full aspect-video rounded-2xl overflow-hidden bg-slate-950 border border-white/30 shadow-lg'
               }
             >
               {videoFullscreen && (
-                <div className="relative z-[2147483001] pointer-events-auto flex w-full min-w-0 shrink-0 items-center gap-2 overflow-x-auto overflow-y-hidden overscroll-x-contain px-3 pb-2 pt-[max(8px,env(safe-area-inset-top))] text-white touch-pan-x [scrollbar-width:none] [-webkit-overflow-scrolling:touch]" style={{ pointerEvents: 'auto', touchAction: 'pan-x', WebkitOverflowScrolling: 'touch' }}>
-                  <span className="max-w-[42vw] min-w-[110px] shrink-0 truncate text-xs font-extrabold sm:text-sm">{videoTrack.title}</span>
-                  <select data-vl-video-quality="true" aria-label="Chất lượng video" value={videoQuality} onChange={(e) => handleVideoQualityChange(e.target.value as MediaQualityMode)} onPointerDown={(e) => e.stopPropagation()} className="min-h-9 max-w-[132px] shrink-0 rounded-xl border border-white/20 bg-white/15 px-2 py-1.5 text-xs font-bold text-white pointer-events-auto">
-                    {VIDEO_QUALITY_OPTIONS.map((option) => <option key={option.value} value={option.value} className="text-slate-900">{option.label}</option>)}
-                  </select>
-                  <button type="button" data-vl-video-action="fit" onClick={() => setVideoFitMode((v) => v === 'contain' ? 'cover' : 'contain')} className="min-h-9 shrink-0 rounded-xl bg-white/15 px-3 py-1.5 text-xs font-bold text-white cursor-pointer pointer-events-auto">{videoFitMode === 'contain' ? 'Lấp đầy' : 'Vừa khung'}</button>
-                  <button type="button" data-vl-video-action="orientation" onClick={() => setVideoOrientationMode((v) => v === 'landscape' ? 'auto' : 'landscape')} className="min-h-9 shrink-0 rounded-xl bg-white/15 px-3 py-1.5 text-xs font-bold text-white cursor-pointer pointer-events-auto">{videoOrientationMode === 'landscape' ? 'Xoay ngang' : 'Tự động xoay'}</button>
-                  <button type="button" data-vl-video-action="download" onClick={handleVideoDownload} className="min-h-9 shrink-0 rounded-xl bg-white/15 px-3 py-1.5 text-xs font-bold text-white cursor-pointer flex items-center gap-1 pointer-events-auto"><Download className="w-3.5 h-3.5" />Tải về</button>
-                  <button type="button" data-vl-video-action="minimize" onClick={() => setVideoFullscreen(false)} className="min-h-9 shrink-0 rounded-xl bg-white/15 px-3 py-1.5 text-xs font-bold text-white cursor-pointer pointer-events-auto">Thu nhỏ</button>
-                  <button type="button" data-vl-video-action="close" onClick={() => stopVideo(true)} className="min-h-9 shrink-0 rounded-xl bg-rose-600 px-3 py-1.5 text-xs font-bold text-white cursor-pointer pointer-events-auto">Đóng video</button>
+                <div
+                  className={`absolute left-0 right-0 top-0 z-[2147483002] flex flex-col gap-1 bg-gradient-to-b from-black/90 via-black/55 to-transparent px-3 pb-5 pt-[max(12px,env(safe-area-inset-top))] text-white transition-opacity duration-300 ${videoControlsVisible ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'}`}
+                  onPointerDown={resetVideoControlsTimer}
+                >
+                  <div className="flex w-full min-w-0 items-center gap-2 overflow-x-auto overflow-y-hidden overscroll-x-contain [scrollbar-width:none] [-webkit-overflow-scrolling:touch]">
+                    <span className="min-w-0 max-w-[32vw] flex-1 truncate text-xs font-extrabold sm:text-sm" title={videoTrack.title}>{videoTrack.title}</span>
+                    <select data-vl-video-quality="true" aria-label="Chất lượng video" value={videoQuality} onChange={(e) => handleVideoQualityChange(e.target.value as MediaQualityMode)} onPointerDown={(e) => { e.stopPropagation(); resetVideoControlsTimer(); }} className="min-h-9 max-w-[112px] shrink-0 rounded-xl border border-white/20 bg-white/15 px-2 py-1.5 text-xs font-bold text-white pointer-events-auto">
+                      {VIDEO_QUALITY_OPTIONS.map((option) => <option key={option.value} value={option.value} className="text-slate-900">{option.label}</option>)}
+                    </select>
+                    <button type="button" data-vl-video-action="fit" onClick={() => { setVideoFitMode((v) => v === 'contain' ? 'cover' : 'contain'); resetVideoControlsTimer(); }} className="min-h-9 shrink-0 rounded-xl bg-white/15 px-2.5 py-1.5 text-xs font-bold text-white cursor-pointer">{videoFitMode === 'contain' ? 'Lấp đầy' : 'Vừa khung'}</button>
+                    <button type="button" data-vl-video-action="orientation" onClick={() => { setVideoOrientationMode((v) => v === 'landscape' ? 'auto' : 'landscape'); resetVideoControlsTimer(); }} className="min-h-9 shrink-0 rounded-xl bg-white/15 px-2.5 py-1.5 text-xs font-bold text-white cursor-pointer">{videoOrientationMode === 'landscape' ? 'Xoay ngang' : 'Tự động xoay'}</button>
+                    <button type="button" data-vl-video-action="download" onClick={() => { handleVideoDownload(); resetVideoControlsTimer(); }} className="min-h-9 shrink-0 rounded-xl bg-white/15 px-2.5 py-1.5 text-xs font-bold text-white cursor-pointer flex items-center gap-1"><Download className="w-3.5 h-3.5" />Tải về</button>
+                    <button type="button" data-vl-video-action="minimize" onClick={() => setVideoFullscreen(false)} className="min-h-9 shrink-0 rounded-xl bg-white/15 px-2.5 py-1.5 text-xs font-bold text-white cursor-pointer">Thu nhỏ</button>
+                    <button type="button" data-vl-video-action="close" onClick={() => stopVideo(true)} className="min-h-9 shrink-0 rounded-xl bg-rose-600 px-2.5 py-1.5 text-xs font-bold text-white cursor-pointer">Đóng</button>
+                  </div>
+                  <p className="max-w-full truncate px-1 text-[10px] leading-4 text-white/70">{videoQualityNote || `${videoTrack.artist || 'YouTube'} · Nguồn hiện tại`}</p>
                 </div>
               )}
-              {videoFullscreen && videoQualityNote && <p className="px-2 pb-1 text-[10px] text-white/65 shrink-0">{videoQualityNote}</p>}
               <div
                 className={
                   videoFullscreen
-                    ? 'relative min-h-0 w-full h-full flex-1 overflow-hidden bg-black'
+                    ? 'absolute inset-0 h-full w-full overflow-hidden bg-black'
                     : 'w-full h-full'
                 }
               >
-                <div ref={videoYtHostRef} className="w-full h-full overflow-hidden" style={{ filter: videoFullscreen ? `brightness(${videoBrightness}%)` : undefined, transform: videoFitMode === 'cover' ? 'scale(1.2)' : 'none', transformOrigin: 'center center' }} />
+                <div ref={videoYtHostRef} className="w-full h-full overflow-hidden" style={{ transform: videoFitMode === 'cover' ? 'scale(1.2)' : 'none', transformOrigin: 'center center' }} />
                 {videoFullscreen && (
+                  <>
                   <div data-vl-video-gesture="true" className="absolute inset-0 z-20 touch-none select-none" onTouchStart={handleVideoGestureStart} onTouchMove={handleVideoGestureMove} onTouchEnd={handleVideoGestureEnd} onTouchCancel={() => { gestureRef.current.mode = 'pending'; }}>
                     {videoHud && <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 min-w-36 rounded-2xl bg-black/80 text-white px-5 py-3 text-lg font-extrabold shadow-xl pointer-events-none text-center">{videoHud.text}{videoHud.value !== undefined && <div className="mt-2 h-1.5 w-full rounded-full bg-white/25 overflow-hidden"><div className="h-full rounded-full bg-white" style={{ width: `${videoHud.value}%` }} /></div>}</div>}
                   </div>
+                  <button type="button" aria-label={video.isPlaying ? 'Tạm dừng video' : 'Phát video'} onClick={() => { toggleVideoPlayPause(); resetVideoControlsTimer(); }} className={`absolute left-1/2 top-1/2 z-[2147483003] -translate-x-1/2 -translate-y-1/2 rounded-full bg-black/55 p-4 text-white shadow-xl transition-opacity duration-300 ${videoControlsVisible ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'}`}><span className="block text-3xl leading-none">{video.isPlaying ? 'Ⅱ' : '▶'}</span></button>
+                  </>
                 )}
               </div>
             </div>
@@ -1246,6 +1309,9 @@ export const TabWeb: React.FC<TabWebProps> = ({
                     <span>{activeEmbed.gpsStatusNote}</span>
                   </span>
                 )}
+                {activeEmbed.type === 'maps_search' && activeEmbed.placeError && (
+                  <span className="text-[10px] font-bold text-rose-600 dark:text-rose-300 block truncate">{activeEmbed.placeError}</span>
+                )}
               </div>
             </div>
 
@@ -1322,6 +1388,22 @@ export const TabWeb: React.FC<TabWebProps> = ({
               </div>
             )}
 
+            {activeEmbed.type === 'maps_search' && activeEmbed.placeError && (
+              <div className="px-3 pt-2">
+                <button type="button" disabled={placeRetrying} onClick={async () => {
+                  if (!activeEmbed.gpsCoords) return;
+                  setPlaceRetrying(true);
+                  try {
+                    const query = activeEmbed.title.replace(/^Kết quả:\s*/i, '').trim();
+                    const result = await lookupPlacesPublic(query, activeEmbed.gpsCoords);
+                    onSetActiveEmbed((prev) => prev ? { ...prev, placeCards: result.places, placeError: result.error, externalUrl: result.googleMapsSearchUrl } : prev);
+                  } finally { setPlaceRetrying(false); }
+                }} className="btn-glass-secondary min-h-[34px] px-3 text-xs font-bold disabled:opacity-50">
+                  {placeRetrying ? 'Đang thử lại…' : 'Thử lại'}
+                </button>
+              </div>
+            )}
+
             {activeEmbed.placeCards && activeEmbed.placeCards.length > 0 && (
               <div className="p-3 space-y-2.5 overflow-y-auto">
                 {activeEmbed.placeCards.map((place, idx) => (
@@ -1367,10 +1449,8 @@ export const TabWeb: React.FC<TabWebProps> = ({
                         <button
                           type="button"
                           onClick={() => {
-                            const lat = activeEmbed.gpsCoords?.lat ?? 10.7626;
-                            const lon = activeEmbed.gpsCoords?.lon ?? 106.6022;
-                            const pad = 0.035;
-                            const dirUrl = `https://www.google.com/maps/@${lat},${lon},14z`; 
+                            const destination = place.directionsQuery;
+                            const dirUrl = `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(destination)}`;
                             onSetActiveEmbed({
                               type: 'maps_directions',
                               title: `Chỉ đường tới ${place.name}`,
@@ -1379,8 +1459,8 @@ export const TabWeb: React.FC<TabWebProps> = ({
                                 activeEmbed.gpsCoords
                                   ? `origin=${activeEmbed.gpsCoords.lat},${activeEmbed.gpsCoords.lon}&`
                                   : ''
-                              }destination=${encodeURIComponent(place.directionsQuery)}`,
-                              deepLinkUrl: `comgooglemaps://?daddr=${encodeURIComponent(place.directionsQuery)}`,
+                              }destination=${encodeURIComponent(destination)}`,
+                              deepLinkUrl: `comgooglemaps://?daddr=${encodeURIComponent(destination)}`,
                               expanded: true,
                               gpsCoords: activeEmbed.gpsCoords,
                               gpsStatusNote: activeEmbed.gpsStatusNote,
@@ -1390,15 +1470,18 @@ export const TabWeb: React.FC<TabWebProps> = ({
                         >
                           Đường đi
                         </button>
-                        {place.website && (
-                          <a
-                            href={place.website}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="btn-glass-secondary min-h-[30px] px-2.5 text-[11px] font-bold"
-                          >
-                            Trang web
-                          </a>
+                        {/^\s*-?\d+(?:\.\d+)?\s*,\s*-?\d+(?:\.\d+)?\s*$/.test(place.directionsQuery) && (
+                          <button type="button" onClick={() => {
+                            const destination = place.directionsQuery.trim();
+                            const [lat, lon] = destination.split(',').map(Number);
+                            const fallback = place.website || `https://www.google.com/maps/search/?api=1&query=${lat},${lon}`;
+                            void openDeepLink(`geo:${lat},${lon}?q=${lat},${lon}`, fallback);
+                          }} className="btn-glass-secondary min-h-[30px] px-2.5 text-[11px] font-bold cursor-pointer">
+                            Mở app Google Maps
+                          </button>
+                        )}
+                        {place.website && !/^\s*-?\d+(?:\.\d+)?\s*,\s*-?\d+(?:\.\d+)?\s*$/.test(place.directionsQuery) && (
+                          <a href={place.website} target="_blank" rel="noopener noreferrer" className="btn-glass-secondary min-h-[30px] px-2.5 text-[11px] font-bold">Trang web</a>
                         )}
                         <button
                           type="button"

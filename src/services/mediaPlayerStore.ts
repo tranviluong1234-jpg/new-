@@ -14,6 +14,7 @@ import {
   nativeClearMediaSession,
   nativePauseEmbeddedBrowserMedia,
   nativeUpdateMediaSession,
+  nativeStartMusicPlayback,
   isNativeAndroid,
 } from '../utils/capacitorBridge';
 
@@ -133,6 +134,14 @@ let lastMediaSessionKey = '';
 let lastMediaSessionSentAtMs = 0;
 // Monotonic token prevents a slow media search from replacing a newer user command.
 let latestMediaRequestId = 0;
+const nativePrestartedTrackIds = new Set<string>();
+
+/** Marks a track whose NativeMusicPlaybackService start was already awaited by a lock-screen command. */
+export function consumeNativePrestartedTrack(trackId: string): boolean {
+  if (!trackId || !nativePrestartedTrackIds.has(trackId)) return false;
+  nativePrestartedTrackIds.delete(trackId);
+  return true;
+}
 
 function beginMediaRequest(): number {
   latestMediaRequestId += 1;
@@ -590,7 +599,7 @@ export interface PlayOrSearchOutcome {
 export async function playOrSearchMedia(
   query: string,
   kind: MediaItemKind = 'music',
-  options?: { openSearchAutomatically?: boolean; searchOnlyMode?: boolean; openFull?: boolean }
+  options?: { openSearchAutomatically?: boolean; searchOnlyMode?: boolean; openFull?: boolean; lockScreenMedia?: boolean }
 ): Promise<PlayOrSearchOutcome> {
   const trimmed = query.trim();
   const requestId = beginMediaRequest();
@@ -635,11 +644,43 @@ export async function playOrSearchMedia(
     };
   }
 
-  if (result.playableItems.length > 0) {
+  const playableItems = options?.lockScreenMedia && isNativeAndroid()
+    ? result.playableItems.filter((item) => Boolean(item.audioPreviewUrl && item.audioPreviewUrl.startsWith('https://')))
+    : result.playableItems;
+
+  if (playableItems.length > 0) {
+    // On the lock screen, never route a YouTube iframe into a hidden WebView.
+    // Start eligible direct audio through the native foreground service first.
+    if (options?.lockScreenMedia && isNativeAndroid() && kind === 'music') {
+      const nativeQueue = playableItems
+        .filter((item) => Boolean(item.audioPreviewUrl && item.audioPreviewUrl.startsWith('https://')))
+        .map((item) => ({
+          id: item.id,
+          title: item.title,
+          artist: item.artist,
+          audioPreviewUrl: item.audioPreviewUrl as string,
+          durationSec: item.durationSec,
+        }));
+      if (nativeQueue.length > 0) {
+        const nativeStart = await nativeStartMusicPlayback({
+          tracks: nativeQueue,
+          startIndex: 0,
+          volume: audioTaskManager.getEffectiveMediaVolume(),
+        });
+        if (!nativeStart.ok) {
+          const failure = `Android chưa cho phép khởi chạy dịch vụ nhạc nền khi màn hình khóa: ${nativeStart.error || 'không rõ nguyên nhân'}. Anh mở khóa rồi thử lại nhé.`;
+          console.error('[VL_LOCK_MUSIC] native_service_start_rejected', { error: nativeStart.error || 'unknown' });
+          showFloatingToast({ severity: 'error', title: 'Không bật được nhạc nền', message: failure });
+          return { status: 'empty', spokenReply: failure, chatReply: failure, searchResult: result };
+        }
+        nativePrestartedTrackIds.add(nativeQueue[0].id);
+      }
+    }
+
     const first =
       kind === 'movie'
-        ? playVideoTrackList(result.playableItems, 0)
-        : playMusicTrackList(result.playableItems, 0, {
+        ? playVideoTrackList(playableItems, 0)
+        : playMusicTrackList(playableItems, 0, {
             searchNotice: firstSourceNotice(result.playableItems[0]),
             viewMode: options?.openFull ? 'full' : 'mini',
           });
@@ -671,7 +712,9 @@ export async function playOrSearchMedia(
       return { status: 'empty', spokenReply: 'Đã có lệnh media mới hơn.', chatReply: 'Đã có lệnh media mới hơn.', searchResult: result };
     }
   }
-  const honestMsg = `Đang mở kết quả tìm kiếm "${trimmed}" trên ${targetOpt?.label || 'YouTube'} vì chưa lấy được luồng phát trực tiếp trong ứng dụng.`;
+  const honestMsg = options?.lockScreenMedia
+    ? `Đã nhận lệnh "${trimmed}". Nguồn YouTube/iframe không thể phát trực tiếp trên màn hình khóa; yêu cầu được giữ lại để mở sau khi mở khóa.`
+    : `Đang mở kết quả tìm kiếm "${trimmed}" trên ${targetOpt?.label || 'YouTube'} vì chưa lấy được luồng phát trực tiếp trong ứng dụng.`;
   showFloatingToast({
     severity: 'info',
     title: 'Chỉ mở liên kết tìm kiếm',
@@ -679,7 +722,9 @@ export async function playOrSearchMedia(
   });
   return {
     status: 'opened_external_search',
-    spokenReply: `Đang mở kết quả tìm kiếm ${trimmed} trên YouTube.`,
+    spokenReply: options?.lockScreenMedia
+      ? `Đã lưu yêu cầu ${trimmed}. YouTube sẽ mở sau khi anh mở khóa điện thoại.`
+      : `Đang mở kết quả tìm kiếm ${trimmed} trên YouTube.`,
     chatReply: honestMsg,
     searchResult: result,
   };

@@ -3,6 +3,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { VIETNAMESE_BANKS } from '../data/banks';
 import {
   AppSettings,
+  AssistantPlaceCard,
   BankAccountSaved,
   ChatMessage,
   Customer,
@@ -17,7 +18,6 @@ import {
 } from '../types/app';
 import {
   attachDoubleShakeListener,
-  buildPlaceCardsFromQuery,
   buildShoppingItemsForProduct,
   canPlayAnyTingNow,
   createAmbientNoiseMonitor,
@@ -183,6 +183,7 @@ interface TabAssistantProps {
   onReadSingleNotification: (item: NotificationItem) => void;
   learnedHabits?: LearnedHabits | null;
   externalCommand?: string | null;
+  externalCommandFromLockScreen?: boolean;
   onConsumeExternalCommand?: () => void;
   onReportAppError?: (kind: GlobalErrorAlert['kind'], customMsg?: string) => void;
   onOpenSettingsApiKeyGuide?: () => void;
@@ -335,6 +336,7 @@ export const TabAssistant: React.FC<TabAssistantProps> = ({
   onReadSingleNotification,
   learnedHabits,
   externalCommand,
+  externalCommandFromLockScreen = false,
   onConsumeExternalCommand,
   onReportAppError,
   onOpenSettingsApiKeyGuide,
@@ -601,14 +603,18 @@ export const TabAssistant: React.FC<TabAssistantProps> = ({
   }, [settings.shakeAndPowerFallbackEnabled, settings.assistantEnabled, micPaused, pocketPaused]);
 
   useEffect(() => {
-    if (externalCommand && externalCommand.trim()) {
-      const cmd = externalCommand;
-      onConsumeExternalCommand?.();
-      initiatedByVoiceRef.current = true;
-      userManuallyStoppedMicRef.current = false;
-      void handleSend(cmd, { source: 'voice' });
-    }
-  }, [externalCommand]);
+    if (!externalCommand || !externalCommand.trim()) return;
+    // Do not consume-and-drop a lock-screen command while another turn is busy.
+    // `loading` is a dependency so the queued command runs as soon as the handler is free.
+    if (loading) return;
+    const cmd = externalCommand;
+    const fromLockScreen = externalCommandFromLockScreen;
+    onConsumeExternalCommand?.();
+    initiatedByVoiceRef.current = true;
+    userManuallyStoppedMicRef.current = false;
+    console.info('[VL_LOCK_MUSIC] command_dispatched', { fromLockScreen, command: cmd });
+    void handleSend(cmd, { source: 'voice', lockScreenMedia: fromLockScreen, forceVoiceFeedback: fromLockScreen });
+  }, [externalCommand, externalCommandFromLockScreen, loading]);
 
   const applyAudioDucking = (duck: boolean, pauseTemporarily = false) => {
     if (duck) {
@@ -946,13 +952,15 @@ export const TabAssistant: React.FC<TabAssistantProps> = ({
     title: string,
     artist: string,
     kind: 'music' | 'movie' = 'music',
-    searchOnlyMode = false
+    searchOnlyMode = false,
+    lockScreenMedia = false
   ) => {
     const query = `${title} ${artist}`.trim();
     return playOrSearchMedia(query, kind, {
       searchOnlyMode,
       openSearchAutomatically: true,
       openFull: kind === 'movie',
+      lockScreenMedia,
     });
   };
 
@@ -1201,10 +1209,10 @@ export const TabAssistant: React.FC<TabAssistantProps> = ({
 
   const handleSend = async (
     overrideText?: string,
-    sendOpts?: { source?: 'voice' | 'text' }
+    sendOpts?: { source?: 'voice' | 'text'; lockScreenMedia?: boolean; forceVoiceFeedback?: boolean }
   ) => {
     const text = (overrideText ?? input).trim();
-    if (!text || loading || !settings.assistantEnabled) return;
+    if (!text || (loading && !sendOpts?.forceVoiceFeedback) || (!settings.assistantEnabled && !sendOpts?.forceVoiceFeedback)) return;
     const dedupeSig = stripAccentsLower(text);
     if (inFlightSendKeyRef.current === dedupeSig) return;
     inFlightSendKeyRef.current = dedupeSig;
@@ -2755,17 +2763,14 @@ export const TabAssistant: React.FC<TabAssistantProps> = ({
         onNavigateTab('web');
         setLoading(true);
         try {
-          const [connected, gps] = await Promise.all([
-            isNetworkConnected(),
-            getQuickGpsForMaps(2500),
-          ]);
-          const pubPlaces = connected
+          const gps = await getQuickGpsForMaps(2500);
+          const pubPlaces = gps.coords
             ? await lookupPlacesPublic(localIntent.query, gps.coords)
             : null;
-          const cards =
-            pubPlaces && pubPlaces.places.length > 0
-              ? pubPlaces.places
-              : buildPlaceCardsFromQuery(localIntent.query, []);
+          const cards = pubPlaces?.places || [];
+          const placeError = !gps.coords
+            ? `Chưa lấy được tọa độ GPS để tìm địa điểm. ${gps.note || ''}`.trim()
+            : (pubPlaces?.error || (cards.length === 0 ? 'JSON rỗng: nguồn bản đồ không trả về quán phù hợp trong bán kính 2,5 km.' : undefined));
           const qEnc = encodeURIComponent(localIntent.query);
           const embedUrl = buildOsmEmbedUrl(gps.coords);
           const externalUrl =
@@ -2786,6 +2791,7 @@ export const TabAssistant: React.FC<TabAssistantProps> = ({
             expanded: true,
             gpsCoords: gps.coords,
             gpsStatusNote: gps.note,
+            placeError,
           });
           onAddMessage({
             id: `msg-${Date.now()}-a`,
@@ -2866,14 +2872,16 @@ export const TabAssistant: React.FC<TabAssistantProps> = ({
       if (localIntent?.kind === 'play_music') {
         closeAndStopMedia();
         setActiveEmbed(null);
-        onSetWebMediaPlayerVisible(true);
-        setShowMiniBrowser(true);
-        onNavigateTab('web');
+        if (!sendOpts?.lockScreenMedia) {
+          onSetWebMediaPlayerVisible(true);
+          setShowMiniBrowser(true);
+          onNavigateTab('web');
+        }
         setLoading(true);
         try {
           const [outcome, musicRes] = await Promise.all([
-            triggerPlayMusic(localIntent.songTitle, localIntent.artist, 'music', false),
-            lookupMusicPublic(localIntent.songTitle, localIntent.artist),
+            triggerPlayMusic(localIntent.songTitle, localIntent.artist, 'music', false, Boolean(sendOpts?.lockScreenMedia)),
+            lookupMusicPublic(localIntent.songTitle, localIntent.artist).catch(() => ({ externalOptions: [], ttsSummary: '' })),
           ]);
           const externalOpts = musicRes.externalOptions.map((o) => ({
             id: o.id,
@@ -2901,13 +2909,23 @@ export const TabAssistant: React.FC<TabAssistantProps> = ({
                 ? `${outcome.track?.sourceLabel || 'Đang mở'}: ${outcome.track?.title}`
                 : `Đang mở kết quả tìm kiếm: ${localIntent.songTitle}`,
           });
-          if (settings.assistantReadAloud) {
-            const musicConfirmation =
-              outcome.status === 'playing_in_app'
-                ? `Dạ, bài ${outcome.track?.title || localIntent.songTitle}${outcome.track?.artist ? ` của ${outcome.track.artist}` : ''} đã được mở rồi ạ.`
-                : outcome.spokenReply || musicRes.ttsSummary;
+          console.info('[VL_LOCK_MUSIC] playback_outcome', { locked: Boolean(sendOpts?.lockScreenMedia), status: outcome.status, trackId: outcome.track?.id || null, directAudio: Boolean(outcome.track?.audioPreviewUrl) });
+          const musicConfirmation = sendOpts?.lockScreenMedia && outcome.status !== 'playing_in_app'
+            ? (outcome.spokenReply || `Em đã nhận lệnh phát ${localIntent.songTitle}. YouTube chưa thể phát trực tiếp khi màn hình đang khóa; anh mở khóa để tiếp tục nhé.`)
+            : outcome.status === 'playing_in_app'
+              ? `Dạ, bài ${outcome.track?.title || localIntent.songTitle}${outcome.track?.artist ? ` của ${outcome.track.artist}` : ''} đã được chuyển tới trình phát nhạc nền.`
+              : outcome.spokenReply || musicRes.ttsSummary || 'Em chưa tìm được nguồn nhạc phù hợp.';
+          if (settings.assistantReadAloud || sendOpts?.forceVoiceFeedback) {
             speakAndGlow(sanitizeTextForTts(musicConfirmation, 320), false);
           }
+        } catch (musicError) {
+          const reason = musicError instanceof Error ? musicError.message : 'Lỗi không xác định';
+          const failureReply = sendOpts?.lockScreenMedia
+            ? `Em nhận được lệnh phát nhạc nhưng chưa khởi chạy được trình phát khi màn hình khóa. ${reason}. Anh mở khóa giúp em; em sẽ không tự báo đang phát khi chưa phát được.`
+            : `Em chưa phát được nhạc lúc này. ${reason}`;
+          console.error('[VL_LOCK_MUSIC] playback_handler_failed', { locked: Boolean(sendOpts?.lockScreenMedia), reason: String(reason) });
+          onAddMessage({ id: `msg-${Date.now()}-music-error`, role: 'assistant', text: failureReply, timestamp: new Date().toISOString(), actionSummary: 'Phát nhạc thất bại' });
+          if (settings.assistantReadAloud || sendOpts?.forceVoiceFeedback) speakAndGlow(failureReply, false);
         } finally {
           setLoading(false);
         }
@@ -2987,6 +3005,7 @@ export const TabAssistant: React.FC<TabAssistantProps> = ({
               totalDebt,
               stockCount,
               customers: customers.map((c) => ({ name: c.name, phone: c.phone })),
+              voicePersona: settings.voicePersona,
             });
             const stats = getApiKeySummaryStats();
             const totalKeys = Math.max(1, stats.enabledCount);
@@ -3083,7 +3102,7 @@ export const TabAssistant: React.FC<TabAssistantProps> = ({
                           role: 'user',
                           parts: [
                             {
-                              text: `Bạn là Trợ lý VĨ LƯƠNG BUSINESS chuyên máy may, máy gò, máy chặt da tại Việt Nam. Xưng em và gọi chủ shop là anh Lương. Trả lời ngắn gọn, thân thiện, tiếng Việt.\nCâu hỏi: ${text}`,
+                              text: `Bạn là Trợ lý VĨ LƯƠNG BUSINESS chuyên máy may, máy gò, máy chặt da tại Việt Nam. Xưng em và gọi chủ shop là anh Lương. Trả lời ngắn gọn, thân thiện, tiếng Việt.${settings.voicePersona === 'funny_girl_offline' ? ' Phong cách nữ hài hước: lanh lợi, tỉnh rụi, ví von nhẹ kiểu phim hài Hồng Kông; tuyệt đối giữ chính xác tên khách, số tiền, ngày giờ và cảnh báo, không bịa dữ liệu.' : ''}\nCâu hỏi: ${text}`,
                             },
                           ],
                         },
@@ -3404,7 +3423,7 @@ export const TabAssistant: React.FC<TabAssistantProps> = ({
           setShowMiniBrowser(true);
           onNavigateTab('web');
           const artist = action.artist || '';
-          const outcome = await triggerPlayMusic(title, artist, mediaKind, Boolean(action.searchOnly));
+          const outcome = await triggerPlayMusic(title, artist, mediaKind, Boolean(action.searchOnly), Boolean(sendOpts?.lockScreenMedia));
           musicPlaybackStarted = mediaKind === 'music' && outcome.status === 'playing_in_app';
           musicSpokenReply = outcome.spokenReply;
           aiMediaOptions = outcome.searchResult.externalOptions.slice(0, 4).map((o) => ({
@@ -3502,12 +3521,16 @@ export const TabAssistant: React.FC<TabAssistantProps> = ({
           action.type === 'web_embed' || action.type === 'search_web';
 
         const searchQuery = action.query || text;
-        const placeCards = isMapSearch
-          ? buildPlaceCardsFromQuery(searchQuery, action.places)
-          : undefined;
+        let placeCards: AssistantPlaceCard[] | undefined;
+        let placeError: string | undefined;
 
         if (isMapSearch) {
           const gps = await getQuickGpsForMaps(2200);
+          const livePlaces = gps.coords ? await lookupPlacesPublic(searchQuery, gps.coords) : null;
+          placeCards = livePlaces?.places || [];
+          placeError = !gps.coords
+            ? `Chưa lấy được tọa độ GPS. ${gps.note || ''}`.trim()
+            : (livePlaces?.error || (placeCards.length === 0 ? 'Không có dữ liệu địa điểm thực từ nguồn bản đồ.' : undefined));
           const mapUrl = buildOsmEmbedUrl(gps.coords);
           setActiveEmbed({
             type: 'maps_search',
@@ -3521,6 +3544,7 @@ export const TabAssistant: React.FC<TabAssistantProps> = ({
             expanded: true,
             gpsCoords: gps.coords,
             gpsStatusNote: gps.note,
+            placeError,
           });
         }
 
@@ -3547,7 +3571,7 @@ export const TabAssistant: React.FC<TabAssistantProps> = ({
           actionSummary: actionSummary || undefined,
         };
         onAddMessage(botMsg);
-        if (settings.assistantReadAloud) {
+        if (settings.assistantReadAloud || (sendOpts?.forceVoiceFeedback && isMediaAction)) {
           speakAndGlow(botMsg.text, action.type !== 'play_music' && !musicPlaybackStarted);
         }
       } catch (err: unknown) {
@@ -3601,11 +3625,11 @@ export const TabAssistant: React.FC<TabAssistantProps> = ({
           embedType: shoppingItems ? 'shopping' : undefined,
           actionSummary: classified.shortLabel,
         });
-        if (settings.assistantReadAloud) {
-          speakAndGlow(
-            stillConnected ? `${classified.userMessage} ${offlineAnswer}` : classified.userMessage,
-            false
-          );
+        if (settings.assistantReadAloud || sendOpts?.forceVoiceFeedback) {
+          const errorSpeech = sendOpts?.lockScreenMedia
+            ? `Em chưa phát được nhạc khi màn hình đang khóa. ${classified.userMessage} Anh mở khóa rồi thử lại nhé.`
+            : (stillConnected ? `${classified.userMessage} ${offlineAnswer}` : classified.userMessage);
+          speakAndGlow(errorSpeech, false);
         }
       } finally {
         audioTaskManager.setProcessing(false);

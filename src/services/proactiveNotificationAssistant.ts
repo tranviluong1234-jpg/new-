@@ -18,6 +18,9 @@ export interface ProactiveNotifExtracted {
   phone?: string;
   amount?: number;
   bankName?: string;
+  bankAccountNumber?: string;
+  bankAccountOwner?: string;
+  address?: string;
   productName?: string;
   deliveryDate?: string;
   notes: string;
@@ -62,6 +65,56 @@ function normalizeAsciiLower(raw: string): string {
     .toLowerCase()
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+/**
+ * Work Assistant only consumes deposit/transfer records from History.
+ * Keep this intentionally narrower than notification reading so ordinary
+ * chats can never trigger an order prompt or microphone session.
+ */
+export function isWorkAssistantHistorySourceItem(
+  item: Pick<NotificationItem, 'appName' | 'packageName' | 'message'>
+): boolean {
+  const pkg = normalizeAsciiLower(item.packageName || '');
+  const app = normalizeAsciiLower(item.appName || '');
+  const sourceText = `${pkg} ${app}`;
+  const socialSource =
+    pkg === 'com.zing.zalo' ||
+    pkg === 'com.facebook.orca' ||
+    pkg === 'com.facebook.mlite' ||
+    pkg === 'com.facebook.katana' ||
+    pkg === 'com.google.android.apps.messaging' ||
+    pkg === 'com.android.mms' ||
+    pkg === 'com.samsung.android.messaging' ||
+    /\b(zalo|messenger|facebook|tin nhan|messages|sms)\b/.test(sourceText);
+  const bankSource =
+    /\b(acb|vietcombank|vietinbank|bidv|techcombank|mbbank|mb bank|mbmobile|tpbank|vpbank|agribank|sacombank|myvib|vib|hdbank|seabank|ocb|msb|shb|momo|zalopay|viettelpay|bank|ngan hang)\b/.test(sourceText);
+  return (socialSource || bankSource) && normalizeAsciiLower(item.message || '').length >= 4;
+}
+
+export function isDepositWorkflowHistoryItem(
+  item: Pick<NotificationItem, 'appName' | 'packageName' | 'message'>
+): boolean {
+  if (!isWorkAssistantHistorySourceItem(item)) return false;
+  const normalizedMessage = normalizeAsciiLower(item.message || '');
+  return /\b(coc may|coc tien may|coc tien mua|coc mua|dat coc|chuyen coc|chuyen khoan)\b/.test(normalizedMessage);
+}
+
+function extractBankAccountNumber(rawMessage: string): string | undefined {
+  const match = (rawMessage || '').match(/(?:số\s*tài\s*khoản|so\s*tai\s*khoan|\bSTK\b|tài\s*khoản|tai\s*khoan)\s*[:：#-]?\s*(\d{4,20})/i);
+  return match?.[1];
+}
+
+function extractBankAccountOwner(rawMessage: string): string | undefined {
+  const match = (rawMessage || '').match(/(?:tên\s*tài\s*khoản|ten\s*tai\s*khoan|chủ\s*tài\s*khoản|chu\s*tai\s*khoan|tên\s*chủ\s*tk|ten\s*chu\s*tk)\s*[:：-]?\s*([^,;.!?\n]+)/i);
+  const owner = match?.[1]?.replace(/\s+/g, ' ').trim();
+  return owner ? owner.slice(0, 80) : undefined;
+}
+
+function extractCustomerAddress(rawMessage: string): string | undefined {
+  const match = (rawMessage || '').match(/(?:địa\s*chỉ|dia\s*chi)\s*[:：-]?\s*([^;\n]+)/i);
+  const address = match?.[1]?.replace(/\s+/g, ' ').trim();
+  return address ? address.slice(0, 180) : undefined;
 }
 
 export function buildNotificationFingerprint(item: {
@@ -140,7 +193,7 @@ function extractProductHint(normText: string): string | undefined {
 function extractMoneyAmount(rawMessage: string): number | undefined {
   const cleaned = rawMessage || '';
   const mFull = cleaned.match(
-    /(?:\+\s*)?(\d{1,3}(?:[.,]\d{3})+|\d+(?:[.,]\d+)?)\s*(?:vnd|vnđ|đ|đồng|dong|trieu|triệu|tr|củ|cu|k|nghin|nghìn|ngan|ngàn)(?![a-z0-9_])/i
+    /(?:\+\s*)?(\d{1,3}(?:[.,]\d{3})+|\d+(?:[.,]\d+)?)\s*(?:vnd|vnđ|đ|đồng|dong|trieu|triệu|tr|củ|cu|k|nghin|nghìn|ngan|ngàn|tien|tiền)(?![a-z0-9_])/i
   );
   if (!mFull) return undefined;
   const numToken = mFull[1];
@@ -213,7 +266,7 @@ function extractCustomerNameCandidate(
 
   // 2. Parse honorific pattern inside message (e.g. "Anh A chuyển khoản", "Chị Lan hẹn...")
   const inlineHonorific = item.message.match(
-    /\b((?:Anh|Chị|Chi|Cô|Co|Chú|Chu|Bác|Bac|Em)\s+[A-ZÀ-ỸĐ][a-zà-ỹđA-ZÀ-ỸĐ]{0,18}(?:\s+[A-ZÀ-ỸĐ][a-zà-ỹđ]{0,18})?)\b/
+    /\b((?:Anh|Chị|Chi|Cô|Co|Chú|Chu|Bác|Bac|Em)\s+[A-ZÀÁÂÃÈÉÊÌÍÒÓÔÕÙÚÝĂĐĨŨƠƯẠẢẤẦẨẪẬẮẰẲẴẶẸẺẼẾỀỂỄỆỈỊỌỎỐỒỔỖỘỚỜỞỠỢỤỦỨỪỬỮỰỲỶỸ][a-zà-ỹđ]{0,18}(?:\s+[A-ZÀÁÂÃÈÉÊÌÍÒÓÔÕÙÚÝĂĐĨŨƠƯẠẢẤẦẨẪẬẮẰẲẴẶẸẺẼẾỀỂỄỆỈỊỌỎỐỒỔỖỘỚỜỞỠỢỤỦỨỪỬỮỰỲỶỸ][a-zà-ỹđ]{0,18})?)\b/
   );
   if (inlineHonorific?.[1]) {
     const candidate = inlineHonorific[1].trim();
@@ -306,6 +359,9 @@ export function analyzeNotificationForProactivePrompt(
   const amount = extractMoneyAmount(item.message);
   const productHint = extractProductHint(normAll);
   const customerMatch = extractCustomerNameCandidate(item, customers, normAll);
+  const bankAccountNumber = extractBankAccountNumber(item.message);
+  const bankAccountOwner = extractBankAccountOwner(item.message);
+  const customerAddress = extractCustomerAddress(item.message);
   const possibleDuplicate = typeof amount === 'number'
     ? existingSuggestions.find((previous) => {
         if (previous.group !== 'bank_transfer' || previous.status === 'dismissed') return false;
@@ -340,7 +396,7 @@ export function analyzeNotificationForProactivePrompt(
 
     const bankDisplay = bankLabel || appDisplay;
     const amountSpeech = formatProactiveMoneySpeech(amount);
-    const hasDepositKeyword = /(dat coc|tien coc|\bcoc\b)/.test(normMsg);
+    const hasDepositKeyword = /(dat coc|tien coc|coc may|coc tien may|coc tien mua|coc mua|chuyen coc|\bcoc\b)/.test(normMsg);
     const hasPaymentKeyword = /(thanh toan|tra not|tra no|chuyen tien mua)/.test(normMsg);
 
     const whoPart = customerMatch.name
@@ -355,8 +411,8 @@ export function analyzeNotificationForProactivePrompt(
           : '';
 
     const speechPrompt = possibleDuplicate
-      ? `Anh Lương ơi, thông báo ${amountSpeech} từ ${bankDisplay} có thể trùng với giao dịch trước: ${possibleDuplicate.shortSummary}. Anh hãy nói “giao dịch mới” nếu cần tạo đơn, hoặc “trùng” để lưu lịch sử, chưa tạo đơn.`
-      : `Anh Lương ơi, em nhận được thông báo chuyển khoản từ ứng dụng ${bankDisplay}. ${whoPart} ${amountSpeech}${contentHint}. Anh có muốn tạo đơn hàng ngay không ạ?`;
+      ? `Trợ lý AI Vĩ Lương Business vừa phát hiện ${appDisplay}${item.sender ? ` từ ${item.sender}` : ''}: ${item.message}. Giao dịch ${amountSpeech} từ ${bankDisplay} có thể trùng với giao dịch trước: ${possibleDuplicate.shortSummary}. Anh hãy nói “giao dịch mới” để tạo đơn, hoặc “không” để lưu lịch sử.`
+      : `Trợ lý AI Vĩ Lương Business vừa phát hiện ${appDisplay}${item.sender ? ` từ ${item.sender}` : ''}: ${item.message}. ${whoPart} ${amountSpeech}${contentHint}. Anh có muốn em tạo đơn cho anh không?`;
 
     return {
       id: `pro-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
@@ -378,6 +434,9 @@ export function analyzeNotificationForProactivePrompt(
         phone: customerMatch.phone,
         amount,
         bankName: bankDisplay,
+        bankAccountNumber,
+        bankAccountOwner,
+        address: customerAddress,
         productName: productHint ? productHint.charAt(0).toUpperCase() + productHint.slice(1) : undefined,
         notes: cleanNotes,
       },
@@ -386,7 +445,7 @@ export function analyzeNotificationForProactivePrompt(
 
   // 2. Deposit promise / confirmed order / remaining debt payment
   const isDepositOrOrderConfirm =
-    /(lay may|chot lay|chot don|dat may|dat hang|chuyen coc|dat coc|gui coc|mai anh chuyen|mai em chuyen|chieu chuyen|tra not|thanh toan not|cong no|con no)/.test(
+    /(coc may|coc tien may|coc tien mua|coc mua|lay may|chot lay|chot don|dat may|dat hang|chuyen coc|dat coc|gui coc|mai anh chuyen|mai em chuyen|chieu chuyen|tra not|thanh toan not|cong no|con no)/.test(
       normMsg
     );
   if (isDepositOrOrderConfirm) {
@@ -400,9 +459,9 @@ export function analyzeNotificationForProactivePrompt(
     const customerLabel = customerMatch.name ? ` ${customerMatch.name}` : '';
     const productPhrase = productHint || 'máy';
 
-    const speechPrompt = isDebt
-      ? `Anh Lương ơi, có tin nhắn từ${customerLabel || ` khách trên ${appDisplay}`} về việc thanh toán công nợ còn lại. Anh có muốn tạo đơn hàng hoặc lưu nhắc nhở theo dõi không ạ?`
-      : `Anh Lương ơi, có khách${customerLabel} nhắn trên ${appDisplay} xác nhận lấy ${productPhrase} và hẹn chuyển tiền cọc${isTomorrow ? ' vào ngày mai' : ''}. Anh có muốn lưu khách hàng và tạo nhắc nhở theo dõi không ạ?`;
+    const speechPrompt = `Trợ lý AI Vĩ Lương Business vừa phát hiện ${appDisplay}${item.sender ? ` từ ${item.sender}` : ''}: ${item.message}. ${isDebt
+      ? `Nội dung liên quan thanh toán công nợ${customerLabel ? ` của${customerLabel}` : ''}. Anh có muốn em tạo đơn cho anh không?`
+      : `Nội dung đặt cọc ${productPhrase}${isTomorrow ? ' vào ngày mai' : ''}${customerLabel ? ` từ${customerLabel}` : ''}. Anh có muốn em tạo đơn cho anh không?`}`;
 
     const tomorrowIso = isTomorrow
       ? new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString().slice(0, 10)
@@ -426,6 +485,10 @@ export function analyzeNotificationForProactivePrompt(
         customerName: customerMatch.name,
         phone: customerMatch.phone,
         amount,
+        bankName: bankLabel,
+        bankAccountNumber,
+        bankAccountOwner,
+        address: customerAddress,
         productName: productHint ? productHint.charAt(0).toUpperCase() + productHint.slice(1) : undefined,
         deliveryDate: tomorrowIso,
         notes: cleanNotes,

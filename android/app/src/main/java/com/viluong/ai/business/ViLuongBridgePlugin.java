@@ -14,6 +14,9 @@ import android.bluetooth.BluetoothSocket;
 import android.content.ActivityNotFoundException;
 import android.content.ComponentName;
 import android.content.ContentValues;
+import android.content.ContentProviderOperation;
+import android.content.ContentProviderResult;
+import android.content.OperationApplicationException;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -46,6 +49,7 @@ import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.PowerManager;
+import android.os.RemoteException;
 import android.os.UserHandle;
 import android.print.PrintAttributes;
 import android.print.PrintManager;
@@ -286,6 +290,21 @@ public class ViLuongBridgePlugin extends Plugin {
         String logLine,
         boolean spokenByNative
     ) {
+        emitNotificationEvent(uniqueKey, notifId, postTime, pkg, appName, sender, message, logLine, spokenByNative, true);
+    }
+
+    public static void emitNotificationEvent(
+        String uniqueKey,
+        int notifId,
+        long postTime,
+        String pkg,
+        String appName,
+        String sender,
+        String message,
+        String logLine,
+        boolean spokenByNative,
+        boolean readerAllowed
+    ) {
         ViLuongBridgePlugin inst = getLiveBridgeInstance();
         if (inst != null) {
             try {
@@ -299,6 +318,7 @@ public class ViLuongBridgePlugin extends Plugin {
                 data.put("message", message);
                 data.put("logLine", logLine);
                 data.put("spokenByNative", spokenByNative);
+                data.put("readerAllowed", readerAllowed);
                 inst.notifyListeners("nativeNotification", data, true);
             } catch (Throwable ignored) {
             }
@@ -718,10 +738,53 @@ public class ViLuongBridgePlugin extends Plugin {
 
     /** Opens Android's native phone-contact picker after requesting READ_CONTACTS. */
 
-    /** Add or update a phone contact owned by VĨ LƯƠNG BUSINESS, matching by normalized phone. */
+    /** Request both runtime permissions before the batch starts, so permission denial is not
+     * reported as a mysterious per-contact write failure. */
+    @PluginMethod
+    public void requestContactsWritePermission(PluginCall call) {
+        if (hasContactsReadWritePermission()) {
+            JSObject result = new JSObject();
+            result.put("granted", true);
+            call.resolve(result);
+            return;
+        }
+        requestPermissionForAlias("writeContacts", call, "contactsSyncPermissionCallback");
+    }
+
+    @PermissionCallback
+    private void contactsSyncPermissionCallback(PluginCall call) {
+        if (call == null) return;
+        boolean readGranted = hasPermission(Manifest.permission.READ_CONTACTS);
+        boolean writeGranted = hasPermission(Manifest.permission.WRITE_CONTACTS);
+        JSObject result = new JSObject();
+        result.put("granted", readGranted && writeGranted);
+        result.put("readGranted", readGranted);
+        result.put("writeGranted", writeGranted);
+        if (!readGranted || !writeGranted) {
+            result.put("permissionDenied", true);
+            result.put("errorCode", !readGranted ? "READ_CONTACTS_DENIED" : "WRITE_CONTACTS_DENIED");
+            result.put("error", !readGranted
+                ? "Bạn chưa cấp quyền Đọc danh bạ (READ_CONTACTS)."
+                : "Bạn chưa cấp quyền Ghi danh bạ (WRITE_CONTACTS). Có thể bật tại Cài đặt ứng dụng.");
+        }
+        call.resolve(result);
+    }
+
+    private boolean hasPermission(String permission) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true;
+        return getContext().checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private boolean hasContactsReadWritePermission() {
+        return hasPermission(Manifest.permission.READ_CONTACTS)
+            && hasPermission(Manifest.permission.WRITE_CONTACTS);
+    }
+
+    /** Add or update a native contact. Existing phone/name matches are updated rather than
+     * creating duplicates. Name, phone and address changes are committed atomically with applyBatch. */
     @PluginMethod
     public void upsertBusinessContact(PluginCall call) {
-        if (getPermissionState("writeContacts") != PermissionState.GRANTED) {
+        if (!hasContactsReadWritePermission()) {
             requestPermissionForAlias("writeContacts", call, "writeBusinessContactPermissionCallback");
             return;
         }
@@ -731,105 +794,369 @@ public class ViLuongBridgePlugin extends Plugin {
     @PermissionCallback
     private void writeBusinessContactPermissionCallback(PluginCall call) {
         if (call == null) return;
-        if (getPermissionState("writeContacts") != PermissionState.GRANTED) {
-            JSObject ret = new JSObject(); ret.put("ok", false); ret.put("permissionDenied", true);
-            ret.put("error", "Chưa cấp quyền đọc/ghi danh bạ. Khách vẫn được lưu trong ứng dụng."); call.resolve(ret); return;
+        if (!hasContactsReadWritePermission()) {
+            JSObject ret = new JSObject();
+            ret.put("ok", false);
+            ret.put("permissionDenied", true);
+            ret.put("errorCode", !hasPermission(Manifest.permission.READ_CONTACTS)
+                ? "READ_CONTACTS_DENIED" : "WRITE_CONTACTS_DENIED");
+            ret.put("error", !hasPermission(Manifest.permission.READ_CONTACTS)
+                ? "Thiếu quyền READ_CONTACTS. Không thể tìm liên hệ hiện có để cập nhật."
+                : "Thiếu quyền WRITE_CONTACTS. Android chưa cho phép ghi danh bạ.");
+            call.resolve(ret);
+            return;
         }
         performBusinessContactUpsert(call);
     }
 
     private void performBusinessContactUpsert(PluginCall call) {
-        JSObject ret = new JSObject();
-        String name = call.getString("name", "").trim();
-        String phone = call.getString("phone", "").replaceAll("[^\\d+]", "");
-        String address = call.getString("address", "").trim();
-        if (name.isEmpty() || phone.replaceAll("[^0-9]", "").length() < 8) {
-            ret.put("ok", false); ret.put("error", "Tên hoặc số điện thoại không hợp lệ."); call.resolve(ret); return;
-        }
-        android.content.ContentResolver resolver = getContext().getContentResolver();
-        Cursor cursor = null; long rawId = -1; boolean updated = false;
-        try {
-            // Only update contacts previously created/tagged by this app. A phone-number
-            // match alone is not ownership: overwriting a user's personal contact would
-            // silently destroy unrelated name/address data.
-            String suppliedId = call.getString("androidContactId", "");
-            if (suppliedId != null && !suppliedId.trim().isEmpty()) {
-                try {
-                    long candidateId = Long.parseLong(suppliedId.trim());
-                    Cursor rawCheck = resolver.query(ContactsContract.RawContacts.CONTENT_URI,
-                        new String[]{ContactsContract.RawContacts._ID},
-                        ContactsContract.RawContacts._ID + "=? AND " + ContactsContract.RawContacts.DELETED + "=0",
-                        new String[]{String.valueOf(candidateId)}, null);
-                    boolean exists = rawCheck != null && rawCheck.moveToFirst();
-                    if (rawCheck != null) rawCheck.close();
-                    if (exists && isViluongBusinessContact(resolver, candidateId)) { rawId = candidateId; updated = true; }
-                } catch (NumberFormatException ignored) { rawId = -1; }
+        BG_IO_EXECUTOR.execute(() -> {
+            JSObject ret = new JSObject();
+            String name = call.getString("name", "").trim();
+            String phone = call.getString("phone", "").trim();
+            String address = call.getString("address", "").trim();
+            if (name.isEmpty()) {
+                resolveContactSyncError(call, "MISSING_NAME", "Thiếu tên khách hàng.");
+                return;
             }
-            String digits = phone.replaceAll("[^0-9]", "");
-            if (rawId < 0) {
-                Set<Long> ownedRawIds = new HashSet<>();
-                Cursor notes = resolver.query(ContactsContract.Data.CONTENT_URI,
-                    new String[]{ContactsContract.Data.RAW_CONTACT_ID},
-                    ContactsContract.Data.MIMETYPE + "=? AND " + ContactsContract.CommonDataKinds.Note.NOTE + "=?",
-                    new String[]{ContactsContract.CommonDataKinds.Note.CONTENT_ITEM_TYPE, "VĨ LƯƠNG BUSINESS"}, null);
-                if (notes != null) {
-                    int ownedIdIndex = notes.getColumnIndex(ContactsContract.Data.RAW_CONTACT_ID);
-                    while (notes.moveToNext()) if (ownedIdIndex >= 0) ownedRawIds.add(notes.getLong(ownedIdIndex));
-                    notes.close();
-                }
-                cursor = resolver.query(ContactsContract.Data.CONTENT_URI,
-                    new String[]{ContactsContract.Data.RAW_CONTACT_ID, ContactsContract.CommonDataKinds.Phone.NUMBER},
-                    ContactsContract.Data.MIMETYPE + "=?", new String[]{ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE}, null);
-                if (cursor != null) {
-                    int rawIndex = cursor.getColumnIndex(ContactsContract.Data.RAW_CONTACT_ID);
-                    int phoneIndex = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER);
-                    while (cursor.moveToNext()) {
-                        long candidateRawId = rawIndex >= 0 ? cursor.getLong(rawIndex) : -1;
-                        if (candidateRawId < 0 || !ownedRawIds.contains(candidateRawId)) continue;
-                        String existingDigits = phoneIndex >= 0 ? cursor.getString(phoneIndex) : "";
-                        existingDigits = existingDigits == null ? "" : existingDigits.replaceAll("[^0-9]", "");
-                        if (digits.equals(existingDigits)) { rawId = candidateRawId; updated = true; break; }
+            String normalizedPhone = normalizeContactPhone(phone);
+            if (normalizedPhone.length() < 8) {
+                resolveContactSyncError(call, "MISSING_OR_INVALID_PHONE", "Số điện thoại trống hoặc không hợp lệ.");
+                return;
+            }
+            if (!hasContactsReadWritePermission()) {
+                resolveContactSyncError(call, !hasPermission(Manifest.permission.READ_CONTACTS)
+                    ? "READ_CONTACTS_DENIED" : "WRITE_CONTACTS_DENIED",
+                    "Quyền đọc/ghi danh bạ đã bị thu hồi trước khi đồng bộ.");
+                return;
+            }
+
+            android.content.ContentResolver resolver = getContext().getContentResolver();
+            Cursor cursor = null;
+            long rawId = -1L;
+            boolean updated = false;
+            try {
+                String suppliedId = call.getString("androidContactId", "");
+                if (suppliedId != null && !suppliedId.trim().isEmpty()) {
+                    try {
+                        long candidateId = Long.parseLong(suppliedId.trim());
+                        if (rawContactExists(resolver, candidateId)) {
+                            rawId = candidateId;
+                            updated = true;
+                        }
+                    } catch (NumberFormatException ignored) {
+                        Log.w(TAG, "[CONTACT_SYNC] invalid androidContactId=" + suppliedId);
                     }
                 }
+
+                if (rawId < 0) {
+                    rawId = findRawContactByPhone(resolver, normalizedPhone);
+                    if (rawId >= 0 && rawContactExists(resolver, rawId)) updated = true;
+                    else rawId = -1L;
+                }
+                if (rawId < 0) {
+                    long nameMatch = findUniqueRawContactByName(resolver, name);
+                    if (nameMatch >= 0 && rawContactExists(resolver, nameMatch)) {
+                        rawId = nameMatch;
+                        updated = true;
+                    }
+                }
+
+                ArrayList<ContentProviderOperation> operations = new ArrayList<>();
+                int rawInsertIndex = -1;
+                if (rawId < 0) {
+                    rawInsertIndex = operations.size();
+                    ContentValues rawValues = new ContentValues();
+                    rawValues.put(ContactsContract.RawContacts.ACCOUNT_TYPE, (String) null);
+                    rawValues.put(ContactsContract.RawContacts.ACCOUNT_NAME, (String) null);
+                    operations.add(ContentProviderOperation.newInsert(ContactsContract.RawContacts.CONTENT_URI)
+                        .withValues(rawValues)
+                        .withYieldAllowed(true)
+                        .build());
+                }
+
+                ContentValues nameValues = new ContentValues();
+                nameValues.put(ContactsContract.Data.MIMETYPE, ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE);
+                nameValues.put(ContactsContract.CommonDataKinds.StructuredName.GIVEN_NAME, name);
+                nameValues.put(ContactsContract.CommonDataKinds.StructuredName.MIDDLE_NAME, "");
+                nameValues.put(ContactsContract.CommonDataKinds.StructuredName.FAMILY_NAME, "");
+                nameValues.put(ContactsContract.CommonDataKinds.StructuredName.PREFIX, "");
+                nameValues.put(ContactsContract.CommonDataKinds.StructuredName.SUFFIX, "");
+                addContactDataUpsertOperation(resolver, operations, rawId, rawInsertIndex,
+                    ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE, nameValues, null);
+
+                ContentValues phoneValues = new ContentValues();
+                phoneValues.put(ContactsContract.Data.MIMETYPE, ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE);
+                phoneValues.put(ContactsContract.CommonDataKinds.Phone.NUMBER, phone);
+                phoneValues.put(ContactsContract.CommonDataKinds.Phone.TYPE, ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE);
+                phoneValues.put(ContactsContract.CommonDataKinds.Phone.LABEL, "Di động");
+                addContactDataUpsertOperation(resolver, operations, rawId, rawInsertIndex,
+                    ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE, phoneValues, normalizedPhone);
+
+                if (!address.isEmpty()) {
+                    ContentValues postalValues = new ContentValues();
+                    postalValues.put(ContactsContract.Data.MIMETYPE, ContactsContract.CommonDataKinds.StructuredPostal.CONTENT_ITEM_TYPE);
+                    postalValues.put(ContactsContract.CommonDataKinds.StructuredPostal.STREET, address);
+                    postalValues.put(ContactsContract.CommonDataKinds.StructuredPostal.TYPE, ContactsContract.CommonDataKinds.StructuredPostal.TYPE_HOME);
+                    postalValues.put(ContactsContract.CommonDataKinds.StructuredPostal.LABEL, "Địa chỉ");
+                    addContactDataUpsertOperation(resolver, operations, rawId, rawInsertIndex,
+                        ContactsContract.CommonDataKinds.StructuredPostal.CONTENT_ITEM_TYPE, postalValues, null);
+                }
+                // Preserve the app marker on newly-created local contacts for compatibility
+                // with earlier VĨ LƯƠNG BUSINESS contact records.
+                if (!updated) {
+                    ContentValues noteValues = new ContentValues();
+                    noteValues.put(ContactsContract.Data.MIMETYPE, ContactsContract.CommonDataKinds.Note.CONTENT_ITEM_TYPE);
+                    noteValues.put(ContactsContract.CommonDataKinds.Note.NOTE, "VĨ LƯƠNG BUSINESS");
+                    ContentProviderOperation.Builder noteInsert = ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
+                        .withValues(noteValues)
+                        .withValueBackReference(ContactsContract.Data.RAW_CONTACT_ID, rawInsertIndex);
+                    operations.add(noteInsert.build());
+                }
+
+                ContentProviderResult[] results = resolver.applyBatch(ContactsContract.AUTHORITY, operations);
+                if (!updated) {
+                    if (results.length == 0 || results[0].uri == null) {
+                        throw new IllegalStateException("CONTACT_RAW_INSERT_URI_MISSING: Android không trả về mã liên hệ mới.");
+                    }
+                    rawId = android.content.ContentUris.parseId(results[0].uri);
+                }
+                verifyBusinessContactData(resolver, rawId, name, normalizedPhone, address);
+                ret.put("ok", true);
+                ret.put("action", updated ? "updated" : "created");
+                ret.put("rawContactId", rawId);
+                ret.put("addressSaved", !address.isEmpty());
+                ret.put("warning", address.isEmpty() ? "Khách chưa có địa chỉ; đã lưu tên và số điện thoại." : "");
+                Log.i(TAG, "[CONTACT_SYNC] SUCCESS action=" + (updated ? "updated" : "created")
+                    + " rawContactId=" + rawId + " phone=" + maskContactPhone(normalizedPhone)
+                    + " addressSaved=" + !address.isEmpty());
+            } catch (SecurityException e) {
+                putContactSyncFailure(ret, "SECURITY_EXCEPTION", "Android từ chối quyền truy cập danh bạ: " + safeContactError(e));
+            } catch (RemoteException e) {
+                putContactSyncFailure(ret, "CONTACTS_PROVIDER_REMOTE_EXCEPTION", "Dịch vụ Danh bạ Android mất kết nối: " + safeContactError(e));
+            } catch (OperationApplicationException e) {
+                putContactSyncFailure(ret, "CONTACT_BATCH_FAILED", "Android không áp dụng được lô dữ liệu danh bạ: " + safeContactError(e));
+            } catch (IllegalArgumentException e) {
+                putContactSyncFailure(ret, "CONTACT_DATA_INVALID", "Dữ liệu Tên/SĐT/Địa chỉ không được ContactsProvider chấp nhận: " + safeContactError(e));
+            } catch (IllegalStateException e) {
+                String detail = safeContactError(e);
+                String code = detail.contains("CONTACT_VERIFY_FAILED") ? "CONTACT_VERIFY_FAILED"
+                    : (detail.contains("CONTACTS_PROVIDER_QUERY_NULL") ? "CONTACTS_PROVIDER_QUERY_NULL" : "CONTACT_PROVIDER_STATE_ERROR");
+                putContactSyncFailure(ret, code, detail);
+            } catch (Exception e) {
+                putContactSyncFailure(ret, "CONTACT_SYNC_EXCEPTION", "Không đồng bộ được danh bạ: " + safeContactError(e));
+            } finally {
+                if (cursor != null) try { cursor.close(); } catch (Exception ignored) {}
             }
-            if (cursor != null) { cursor.close(); cursor = null; }
-            if (rawId < 0) {
-                ContentValues raw = new ContentValues(); raw.put(ContactsContract.RawContacts.ACCOUNT_TYPE, (String) null); raw.put(ContactsContract.RawContacts.ACCOUNT_NAME, (String) null);
-                Uri rawUri = resolver.insert(ContactsContract.RawContacts.CONTENT_URI, raw);
-                if (rawUri == null) throw new IllegalStateException("Không tạo được liên hệ mới.");
-                rawId = android.content.ContentUris.parseId(rawUri);
-            } else {
-                resolver.delete(ContactsContract.Data.CONTENT_URI, ContactsContract.Data.RAW_CONTACT_ID + "=? AND (" + ContactsContract.Data.MIMETYPE + "=? OR " + ContactsContract.Data.MIMETYPE + "=? OR " + ContactsContract.Data.MIMETYPE + "=?)",
-                    new String[]{String.valueOf(rawId), ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE, ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE, ContactsContract.CommonDataKinds.StructuredPostal.CONTENT_ITEM_TYPE});
-            }
-            ContentValues nameRow = new ContentValues(); nameRow.put(ContactsContract.Data.RAW_CONTACT_ID, rawId); nameRow.put(ContactsContract.Data.MIMETYPE, ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE); nameRow.put(ContactsContract.CommonDataKinds.StructuredName.DISPLAY_NAME, name); resolver.insert(ContactsContract.Data.CONTENT_URI, nameRow);
-            ContentValues phoneRow = new ContentValues(); phoneRow.put(ContactsContract.Data.RAW_CONTACT_ID, rawId); phoneRow.put(ContactsContract.Data.MIMETYPE, ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE); phoneRow.put(ContactsContract.CommonDataKinds.Phone.NUMBER, phone); phoneRow.put(ContactsContract.CommonDataKinds.Phone.TYPE, ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE); resolver.insert(ContactsContract.Data.CONTENT_URI, phoneRow);
-            if (!address.isEmpty()) { ContentValues addressRow = new ContentValues(); addressRow.put(ContactsContract.Data.RAW_CONTACT_ID, rawId); addressRow.put(ContactsContract.Data.MIMETYPE, ContactsContract.CommonDataKinds.StructuredPostal.CONTENT_ITEM_TYPE); addressRow.put(ContactsContract.CommonDataKinds.StructuredPostal.FORMATTED_ADDRESS, address); addressRow.put(ContactsContract.CommonDataKinds.StructuredPostal.TYPE, ContactsContract.CommonDataKinds.StructuredPostal.TYPE_WORK); resolver.insert(ContactsContract.Data.CONTENT_URI, addressRow); }
-            ContentValues noteRow = new ContentValues(); noteRow.put(ContactsContract.Data.RAW_CONTACT_ID, rawId); noteRow.put(ContactsContract.Data.MIMETYPE, ContactsContract.CommonDataKinds.Note.CONTENT_ITEM_TYPE); noteRow.put(ContactsContract.CommonDataKinds.Note.NOTE, "VĨ LƯƠNG BUSINESS"); resolver.insert(ContactsContract.Data.CONTENT_URI, noteRow);
-            ret.put("ok", true); ret.put("action", updated ? "updated" : "created"); ret.put("rawContactId", rawId);
-        } catch (Exception e) { ret.put("ok", false); ret.put("error", "Không đồng bộ được danh bạ: " + e.getMessage()); }
-        finally { if (cursor != null) cursor.close(); }
-        call.resolve(ret);
+            call.resolve(ret);
+        });
     }
 
-    private boolean isViluongBusinessContact(android.content.ContentResolver resolver, long rawContactId) {
-        Cursor noteCursor = null;
-        try {
-            noteCursor = resolver.query(ContactsContract.Data.CONTENT_URI,
-                new String[]{ContactsContract.CommonDataKinds.Note.NOTE},
-                ContactsContract.Data.RAW_CONTACT_ID + "=? AND " + ContactsContract.Data.MIMETYPE + "=?",
-                new String[]{String.valueOf(rawContactId), ContactsContract.CommonDataKinds.Note.CONTENT_ITEM_TYPE}, null);
-            if (noteCursor == null) return false;
-            int noteIndex = noteCursor.getColumnIndex(ContactsContract.CommonDataKinds.Note.NOTE);
-            while (noteCursor.moveToNext()) {
-                if (noteIndex >= 0 && "VĨ LƯƠNG BUSINESS".equals(noteCursor.getString(noteIndex))) return true;
-            }
-        } catch (Exception ignored) {
-            return false;
-        } finally {
-            if (noteCursor != null) noteCursor.close();
+    private void resolveContactSyncError(PluginCall call, String code, String message) {
+        JSObject result = new JSObject();
+        putContactSyncFailure(result, code, message);
+        call.resolve(result);
+    }
+
+    private void putContactSyncFailure(JSObject result, String code, String message) {
+        result.put("ok", false);
+        result.put("errorCode", code);
+        result.put("error", message);
+        if ("READ_CONTACTS_DENIED".equals(code) || "WRITE_CONTACTS_DENIED".equals(code)
+                || "SECURITY_EXCEPTION".equals(code)) {
+            result.put("permissionDenied", true);
         }
-        return false;
+        Log.e(TAG, "[CONTACT_SYNC] " + code + ": " + message);
+    }
+
+    private String safeContactError(Exception error) {
+        String message = error.getMessage();
+        return message == null || message.trim().isEmpty()
+            ? error.getClass().getSimpleName() : message;
+    }
+
+    private String normalizeContactPhone(String value) {
+        if (value == null) return "";
+        String digits = value.replaceAll("[^0-9]", "");
+        if (digits.startsWith("0084")) digits = "0" + digits.substring(4);
+        else if (digits.startsWith("84") && digits.length() >= 10) digits = "0" + digits.substring(2);
+        return digits;
+    }
+
+    private String maskContactPhone(String value) {
+        if (value == null || value.length() <= 4) return "****";
+        return "••••" + value.substring(value.length() - 4);
+    }
+
+    private String normalizeContactName(String value) {
+        if (value == null) return "";
+        String normalized = Normalizer.normalize(value.trim(), Normalizer.Form.NFD)
+            .replaceAll("\\p{M}+", "").toLowerCase(Locale.ROOT).replaceAll("\\s+", " ");
+        return normalized;
+    }
+
+    private boolean rawContactExists(android.content.ContentResolver resolver, long rawId) {
+        Cursor cursor = null;
+        try {
+            cursor = resolver.query(ContactsContract.RawContacts.CONTENT_URI,
+                new String[]{ContactsContract.RawContacts._ID},
+                ContactsContract.RawContacts._ID + "=? AND " + ContactsContract.RawContacts.DELETED + "=0",
+                new String[]{String.valueOf(rawId)}, null);
+            if (cursor == null) throw new IllegalStateException("CONTACTS_PROVIDER_QUERY_NULL: không truy vấn được RawContacts.");
+            return cursor.moveToFirst();
+        } finally {
+            if (cursor != null) cursor.close();
+        }
+    }
+
+    private long findRawContactByPhone(android.content.ContentResolver resolver, String normalizedPhone) {
+        Cursor cursor = null;
+        try {
+            cursor = resolver.query(ContactsContract.Data.CONTENT_URI,
+                new String[]{ContactsContract.Data.RAW_CONTACT_ID, ContactsContract.CommonDataKinds.Phone.NUMBER},
+                ContactsContract.Data.MIMETYPE + "=?",
+                new String[]{ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE}, null);
+            if (cursor == null) throw new IllegalStateException("CONTACTS_PROVIDER_QUERY_NULL: không truy vấn được số điện thoại trong danh bạ.");
+            int rawIndex = cursor.getColumnIndex(ContactsContract.Data.RAW_CONTACT_ID);
+            int phoneIndex = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER);
+            while (cursor.moveToNext()) {
+                if (rawIndex < 0 || phoneIndex < 0) continue;
+                String existing = normalizeContactPhone(cursor.getString(phoneIndex));
+                if (normalizedPhone.equals(existing)) return cursor.getLong(rawIndex);
+            }
+        } finally {
+            if (cursor != null) cursor.close();
+        }
+        return -1L;
+    }
+
+    /** Name-only matching is used only when it is unique; ambiguous same-name contacts are never merged. */
+    private long findUniqueRawContactByName(android.content.ContentResolver resolver, String name) {
+        Cursor cursor = null;
+        Set<Long> matches = new HashSet<>();
+        String target = normalizeContactName(name);
+        if (target.isEmpty()) return -1L;
+        try {
+            cursor = resolver.query(ContactsContract.Data.CONTENT_URI,
+                new String[]{ContactsContract.Data.RAW_CONTACT_ID,
+                    ContactsContract.CommonDataKinds.StructuredName.DISPLAY_NAME,
+                    ContactsContract.CommonDataKinds.StructuredName.GIVEN_NAME,
+                    ContactsContract.CommonDataKinds.StructuredName.FAMILY_NAME},
+                ContactsContract.Data.MIMETYPE + "=?",
+                new String[]{ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE}, null);
+            if (cursor == null) throw new IllegalStateException("CONTACTS_PROVIDER_QUERY_NULL: không truy vấn được tên trong danh bạ.");
+            int rawIndex = cursor.getColumnIndex(ContactsContract.Data.RAW_CONTACT_ID);
+            int displayIndex = cursor.getColumnIndex(ContactsContract.CommonDataKinds.StructuredName.DISPLAY_NAME);
+            int givenIndex = cursor.getColumnIndex(ContactsContract.CommonDataKinds.StructuredName.GIVEN_NAME);
+            int familyIndex = cursor.getColumnIndex(ContactsContract.CommonDataKinds.StructuredName.FAMILY_NAME);
+            while (cursor.moveToNext()) {
+                if (rawIndex < 0) continue;
+                String display = displayIndex >= 0 ? cursor.getString(displayIndex) : "";
+                String given = givenIndex >= 0 ? cursor.getString(givenIndex) : "";
+                String family = familyIndex >= 0 ? cursor.getString(familyIndex) : "";
+                String candidate = display == null || display.trim().isEmpty()
+                    ? ((given == null ? "" : given) + " " + (family == null ? "" : family)).trim()
+                    : display;
+                if (target.equals(normalizeContactName(candidate))) matches.add(cursor.getLong(rawIndex));
+                if (matches.size() > 1) return -1L;
+            }
+        } finally {
+            if (cursor != null) cursor.close();
+        }
+        return matches.size() == 1 ? matches.iterator().next() : -1L;
+    }
+
+    private void addContactDataUpsertOperation(android.content.ContentResolver resolver,
+            ArrayList<ContentProviderOperation> operations, long rawId, int rawInsertIndex,
+            String mimeType, ContentValues values, String matchPhone) {
+        long dataRowId = -1L;
+        if (rawId >= 0) {
+            Cursor cursor = null;
+            try {
+                String selection = ContactsContract.Data.RAW_CONTACT_ID + "=? AND " + ContactsContract.Data.MIMETYPE + "=?";
+                cursor = resolver.query(ContactsContract.Data.CONTENT_URI,
+                    new String[]{ContactsContract.Data._ID, ContactsContract.CommonDataKinds.Phone.NUMBER},
+                    selection, new String[]{String.valueOf(rawId), mimeType}, null);
+                if (cursor == null) throw new IllegalStateException("CONTACTS_PROVIDER_QUERY_NULL: không đọc được dữ liệu liên hệ cần cập nhật.");
+                int idIndex = cursor.getColumnIndex(ContactsContract.Data._ID);
+                int phoneIndex = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER);
+                long firstRowId = -1L;
+                while (cursor.moveToNext()) {
+                    if (idIndex < 0) continue;
+                    long candidateId = cursor.getLong(idIndex);
+                    if (firstRowId < 0) firstRowId = candidateId;
+                    if (matchPhone == null || matchPhone.isEmpty()
+                            || phoneIndex < 0
+                            || matchPhone.equals(normalizeContactPhone(cursor.getString(phoneIndex)))) {
+                        dataRowId = candidateId;
+                        break;
+                    }
+                }
+                // If the contact was matched by its saved id or unique name but its phone
+                // changed, update its first existing phone row instead of adding a duplicate.
+                if (dataRowId < 0 && matchPhone != null && !matchPhone.isEmpty()) dataRowId = firstRowId;
+            } finally {
+                if (cursor != null) cursor.close();
+            }
+        }
+        if (dataRowId >= 0) {
+            ContentValues updateValues = new ContentValues(values);
+            updateValues.remove(ContactsContract.Data.MIMETYPE);
+            operations.add(ContentProviderOperation.newUpdate(ContactsContract.Data.CONTENT_URI)
+                .withSelection(ContactsContract.Data._ID + "=?", new String[]{String.valueOf(dataRowId)})
+                .withValues(updateValues)
+                .build());
+        } else {
+            ContentProviderOperation.Builder insert = ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
+                .withValues(values);
+            if (rawId >= 0) insert.withValue(ContactsContract.Data.RAW_CONTACT_ID, rawId);
+            else insert.withValueBackReference(ContactsContract.Data.RAW_CONTACT_ID, rawInsertIndex);
+            operations.add(insert.build());
+        }
+    }
+
+    private void verifyBusinessContactData(android.content.ContentResolver resolver, long rawId,
+            String expectedName, String expectedPhone, String expectedAddress) {
+        boolean nameFound = false;
+        boolean phoneFound = false;
+        boolean addressFound = expectedAddress == null || expectedAddress.trim().isEmpty();
+        Cursor cursor = null;
+        try {
+            cursor = resolver.query(ContactsContract.Data.CONTENT_URI,
+                new String[]{ContactsContract.Data.MIMETYPE,
+                    ContactsContract.CommonDataKinds.StructuredName.GIVEN_NAME,
+                    ContactsContract.CommonDataKinds.Phone.NUMBER,
+                    ContactsContract.CommonDataKinds.StructuredPostal.STREET},
+                ContactsContract.Data.RAW_CONTACT_ID + "=?",
+                new String[]{String.valueOf(rawId)}, null);
+            if (cursor == null) throw new IllegalStateException("CONTACT_VERIFY_QUERY_NULL: không đọc lại được liên hệ sau khi ghi.");
+            int mimeIndex = cursor.getColumnIndex(ContactsContract.Data.MIMETYPE);
+            int nameIndex = cursor.getColumnIndex(ContactsContract.CommonDataKinds.StructuredName.GIVEN_NAME);
+            int phoneIndex = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER);
+            int addressIndex = cursor.getColumnIndex(ContactsContract.CommonDataKinds.StructuredPostal.STREET);
+            while (cursor.moveToNext()) {
+                String mime = mimeIndex >= 0 ? cursor.getString(mimeIndex) : "";
+                if (ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE.equals(mime)
+                        && nameIndex >= 0
+                        && normalizeContactName(expectedName).equals(normalizeContactName(cursor.getString(nameIndex)))) {
+                    nameFound = true;
+                } else if (ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE.equals(mime)
+                        && phoneIndex >= 0
+                        && expectedPhone.equals(normalizeContactPhone(cursor.getString(phoneIndex)))) {
+                    phoneFound = true;
+                } else if (ContactsContract.CommonDataKinds.StructuredPostal.CONTENT_ITEM_TYPE.equals(mime)
+                        && addressIndex >= 0
+                        && normalizeContactName(expectedAddress).equals(normalizeContactName(cursor.getString(addressIndex)))) {
+                    addressFound = true;
+                }
+            }
+        } finally {
+            if (cursor != null) cursor.close();
+        }
+        if (!nameFound || !phoneFound || !addressFound) {
+            String missing = (!nameFound ? "Tên " : "") + (!phoneFound ? "SĐT " : "") + (!addressFound ? "Địa chỉ" : "");
+            throw new IllegalStateException("CONTACT_VERIFY_FAILED: ghi xong nhưng đọc kiểm tra thiếu " + missing.trim() + ".");
+        }
     }
 
     @PluginMethod
@@ -1212,6 +1539,58 @@ public class ViLuongBridgePlugin extends Plugin {
         ret.put("enabled", AiForegroundService.pocketDetectionEnabled);
         ret.put("inPocket", AiForegroundService.inPocketPaused);
         call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void canOpenYouTubeApp(PluginCall call) {
+        boolean installed = false;
+        try {
+            Intent probe = new Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/watch?v=dQw4w9WgXcQ"));
+            probe.setPackage("com.google.android.youtube");
+            installed = probe.resolveActivity(getContext().getPackageManager()) != null;
+        } catch (Exception ignored) {
+            installed = false;
+        }
+        JSObject result = new JSObject();
+        result.put("installed", installed);
+        call.resolve(result);
+    }
+
+    @PluginMethod
+    public void openYouTubeVideo(PluginCall call) {
+        String videoId = call.getString("videoId", "").trim();
+        long positionSec = Math.max(0L, call.getLong("positionSec", 0L));
+        if (!videoId.matches("[A-Za-z0-9_-]{11}")) {
+            call.reject("YouTube videoId không hợp lệ.");
+            return;
+        }
+        try {
+            Uri.Builder uri = Uri.parse("https://www.youtube.com/watch")
+                .buildUpon()
+                .appendQueryParameter("v", videoId);
+            if (positionSec > 0L) uri.appendQueryParameter("t", positionSec + "s");
+            Intent intent = new Intent(Intent.ACTION_VIEW, uri.build());
+            intent.setPackage("com.google.android.youtube");
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            if (intent.resolveActivity(getContext().getPackageManager()) == null) {
+                JSObject result = new JSObject();
+                result.put("ok", false);
+                result.put("installed", false);
+                call.resolve(result);
+                return;
+            }
+            getContext().startActivity(intent);
+            JSObject result = new JSObject();
+            result.put("ok", true);
+            result.put("installed", true);
+            call.resolve(result);
+        } catch (Exception error) {
+            JSObject result = new JSObject();
+            result.put("ok", false);
+            result.put("installed", true);
+            result.put("error", error.getMessage() == null ? "Không mở được ứng dụng YouTube." : error.getMessage());
+            call.resolve(result);
+        }
     }
 
     @PluginMethod
@@ -2797,6 +3176,55 @@ public class ViLuongBridgePlugin extends Plugin {
         int quietEnd = call.getInt("quietEndHour", 7);
         NotificationReaderService.setProactiveAssistantEnabled(getContext(), enabled, voiceEnabled, quietEnabled, quietStart, quietEnd);
         JSObject result = new JSObject(); result.put("ok", true); result.put("enabled", enabled); result.put("voiceEnabled", voiceEnabled); result.put("quietHoursEnabled", quietEnabled); call.resolve(result);
+    }
+
+    @PluginMethod
+    public void setWorkAssistantAudioState(PluginCall call) {
+        boolean active = call.getBoolean("active", false);
+        Context appContext = getContext().getApplicationContext();
+        android.content.SharedPreferences prefs = appContext.getSharedPreferences(
+            NotificationReaderService.PREFS_NAME,
+            Context.MODE_PRIVATE
+        );
+        AudioCoordinator coordinator = AudioCoordinator.getInstance(appContext);
+        boolean wasActive = prefs.getBoolean(NotificationReaderService.KEY_WORK_ASSISTANT_AUDIO_ACTIVE, false);
+
+        if (active) {
+            if (!wasActive) {
+                prefs.edit()
+                    .putBoolean(
+                        NotificationReaderService.KEY_WORK_ASSISTANT_PREV_NOTIFICATION_PAUSED,
+                        coordinator.isNotificationTtsPaused()
+                    )
+                    .putBoolean(NotificationReaderService.KEY_WORK_ASSISTANT_AUDIO_ACTIVE, true)
+                    .apply();
+            }
+            // Pause only the Notification TTS channel. Assistant speech and all media players
+            // retain their existing independent channels and are not stopped by this method.
+            coordinator.pauseNotificationTts();
+        } else if (wasActive) {
+            boolean wasNotificationPausedByUser = prefs.getBoolean(
+                NotificationReaderService.KEY_WORK_ASSISTANT_PREV_NOTIFICATION_PAUSED,
+                false
+            );
+            prefs.edit()
+                .putBoolean(NotificationReaderService.KEY_WORK_ASSISTANT_AUDIO_ACTIVE, false)
+                .remove(NotificationReaderService.KEY_WORK_ASSISTANT_PREV_NOTIFICATION_PAUSED)
+                .apply();
+            if (wasNotificationPausedByUser) {
+                coordinator.pauseNotificationTts();
+            } else {
+                coordinator.resumeNotificationTts();
+            }
+        } else {
+            prefs.edit().putBoolean(NotificationReaderService.KEY_WORK_ASSISTANT_AUDIO_ACTIVE, false).apply();
+        }
+
+        JSObject result = new JSObject();
+        result.put("ok", true);
+        result.put("active", active);
+        result.put("notificationTtsPaused", coordinator.isNotificationTtsPaused());
+        call.resolve(result);
     }
 
     @PluginMethod

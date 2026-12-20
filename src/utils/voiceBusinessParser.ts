@@ -504,83 +504,70 @@ export function parseIncomingTransferNotification(
   notif: NotificationItem,
   customers: Customer[]
 ): ParsedTransferAlert | null {
-  const text = `${notif.sender ? notif.sender + ' ' : ''}${notif.message}`.trim();
-  const msgNorm = normText(notif.message);
+  const raw = `${notif.sender ? notif.sender + ' ' : ''}${notif.message}`.trim();
+  const msgNorm = normText(raw);
   const pkgNorm = (notif.packageName || '').toLowerCase();
   const appNorm = normText(notif.appName || '');
 
+  const isZalo = pkgNorm.includes('zalo') || appNorm.includes('zalo');
+  const isMessenger = pkgNorm.includes('facebook.orca') || pkgNorm.includes('messenger') || appNorm.includes('messenger');
   const isBankApp =
-    pkgNorm.includes('vcb') ||
-    pkgNorm.includes('mb') ||
-    pkgNorm.includes('techcombank') ||
-    pkgNorm.includes('momo') ||
-    appNorm.includes('bank') ||
-    appNorm.includes('vietcombank') ||
-    appNorm.includes('momo') ||
-    notif.message.includes('+') ||
-    msgNorm.includes('biến động') ||
-    msgNorm.includes('tk ') ||
-    msgNorm.includes('chuyen khoan') ||
-    msgNorm.includes('da nhan');
+    /(?:vcb|vietcombank|mbmobile|techcombank|acb|bidv|vietinbank|vpbank|agribank|tpbank|sacombank|hdbank|momo|zalopay|bank)/i.test(`${pkgNorm} ${appNorm}`) ||
+    msgNorm.includes('bien dong so du') || msgNorm.includes('so du tai khoan');
 
-  const isZaloDeposit =
-    (pkgNorm.includes('zalo') || appNorm.includes('zalo')) &&
-    (msgNorm.includes('coc') ||
-      msgNorm.includes('chuyen khoan') ||
-      msgNorm.includes('ck ') ||
-      msgNorm.includes('gui tien') ||
-      msgNorm.includes('thanh toan'));
+  // Work Assistant only handles explicit deposit / machine-payment transfer intent.
+  // Generic notification reading must never enter this parser.
+  const hasDepositIntent = /\b(coc may|coc tien may|coc tien mua|coc mua|dat coc|chuyen coc)\b/.test(msgNorm) ||
+    (msgNorm.includes('chuyen khoan') && /\b(may may|may chat|may lang|may ep|may go|tui xach|ba lo|giay dep|tien mua may|mua may|tien may)\b/.test(msgNorm));
+  if (!hasDepositIntent || (!isZalo && !isMessenger && !isBankApp)) return null;
 
-  if (!isBankApp && !isZaloDeposit) return null;
-
-  // Parse money amount from "+1.000.000", "Cộng 5.000.000", "cọc 500k", etc.
   let amount = 0;
-  const plusDot = notif.message.match(/(?:\+|nhận|cộng|cọc|ck)\s*(\d{1,3}(?:[.,]\d{3})+)/i);
-  if (plusDot?.[1]) {
-    amount = parseInt(plusDot[1].replace(/[^\d]/g, ''), 10) || 0;
-  }
-  if (!amount) {
-    amount = parseVietnameseMoneyPhrase(notif.message);
-  }
+  // Remove account-number spans first so an STK is never mistaken for the transfer amount.
+  const rawWithoutAccount = raw.replace(/(?:so\s+tai\s+khoan|stk|tai\s+khoan)\s*[:#-]?\s*\d{5,20}/ig, ' ');
+  const amountMatch = rawWithoutAccount.match(/(?:\+|nhan|cong|chuyen khoan|coc(?:\s+tien)?(?:\s+may|\s+mua)?|ck|tien(?:\s+coc)?(?:\s+(?:mua\s+)?may)?)\s*[:#-]?\s*(\d{1,3}(?:[.,]\d{3})+|\d+(?:[.,]\d+)?)(?:\s*(vnd|vnđ|đ|dong|trieu|tr|cu|k|nghin|ngan))?/i);
+  const moneyWithUnit = rawWithoutAccount.match(/(\d+(?:[.,]\d+)?)\s*(vnd|vnđ|đ|dong|trieu|tr|cu|k|nghin|ngan)\b/i);
+  const groupedMoney = rawWithoutAccount.match(/\b\d{1,3}(?:[.,]\d{3})+\b/);
+  const selectedMoney = amountMatch?.[1]
+    ? `${amountMatch[1]} ${amountMatch[2] || ''}`.trim()
+    : moneyWithUnit?.[0] || groupedMoney?.[0] || '';
+  if (selectedMoney) amount = parseVietnameseMoneyPhrase(selectedMoney);
   if (amount < 10000) return null;
 
-  // Extract customer name
   let rawCustomer = '';
-  const tuMatch = notif.message.match(/từ\s+([^-\n]+?)(?:\s*-|\s+nội dung|\s+chuyển|$)/i);
-  if (tuMatch?.[1]) {
-    rawCustomer = tuMatch[1].trim();
-  } else {
-    // Uppercase bank name like "- NGUYEN VAN SON chuyen khoan" or "ND: Anh Son coc may"
-    const upperBankName = notif.message.match(/-\s*([A-ZÀÁÂÃÈÉÊÌÍÒÓÔÕÙÚĂĐĨŨƠƯẠ-Ỹ][A-ZÀÁÂÃÈÉÊÌÍÒÓÔÕÙÚĂĐĨŨƠƯẠ-Ỹ\s]{3,32}?)(?=\s+(?:chuyen|chuyển|ck|coc|cọc|lúc|$))/i);
-    if (upperBankName?.[1]) {
-      rawCustomer = upperBankName[1].trim();
-    } else {
-      const ndCustomer = notif.message.match(/(?:ND|Nội dung)[:\s]+((?:Anh|Chị|Cô|Chú)?\s*[A-Za-zÀ-ỹ]+(?:\s+[A-Za-zÀ-ỹ]+){0,2})/i);
-      if (ndCustomer?.[1]) {
-        rawCustomer = ndCustomer[1].trim();
-      } else if (notif.sender && !normText(notif.sender).includes('bien dong')) {
-        rawCustomer = notif.sender.trim();
-      }
-    }
-  }
+  const explicitSender = msgNorm.match(/(?:^|\b)(anh|chi|chu|co|ong|ba)\s+([a-z]+(?:\s+[a-z]+){0,3})\s+(?:vua\s+)?(?:chuyen khoan|chuyen tien|dat coc|coc)/i);
+  const transferSender = msgNorm.match(/(?:^|\b)([a-z]{2,}(?:\s+[a-z]{2,}){1,3})\s+(?:vua\s+)?(?:chuyen khoan|chuyen tien|dat coc|coc)/i);
+  const tuMatch = msgNorm.match(/tu\s+([^,.;\n]+?)(?=\s+(?:noi dung|nd|chuyen|luc|so tai khoan)|$)/i);
+  const ndCustomer = msgNorm.match(/(?:nd|noi dung)[:\s]+((?:anh|chi|co|chu)?\s*[a-z]+(?:\s+[a-z]+){0,3})/i);
+  rawCustomer = explicitSender?.[2] ? `${explicitSender[1]} ${explicitSender[2]}`.trim()
+    : transferSender?.[1]?.trim() || tuMatch?.[1]?.trim() || ndCustomer?.[1]?.trim() || '';
+  if (!rawCustomer && notif.sender && !/bien dong|thong bao|zalo|messenger/i.test(normText(notif.sender))) rawCustomer = notif.sender.trim();
 
-  const matched = matchCustomerDetails(rawCustomer || notif.sender || 'Khách hàng', customers);
-
-  // Extract machine hint if mentioned
-  const machineHintMatch = notif.message.match(/(?:mua\s+)?(máy\s+[^.,;\n]+)/i);
-  const productHint = machineHintMatch?.[1]?.trim();
-
-  const bankDetected = detectBankFromText(`${notif.appName} ${notif.message}`);
+  const matched = matchCustomerDetails(rawCustomer || 'Khách hàng', customers);
+  const productHint = /\bmay may tru\b/.test(msgNorm) ? 'máy may trụ'
+    : /\bmay may\b/.test(msgNorm) ? 'máy may'
+    : /\bmay chat\b/.test(msgNorm) ? 'máy chặt'
+    : /\bmay lang\b/.test(msgNorm) ? 'máy lạng'
+    : /\bmay ep\b/.test(msgNorm) ? 'máy ép'
+    : /\bmay go\b/.test(msgNorm) ? 'máy gò'
+    : /\btui xach\b/.test(msgNorm) ? 'máy làm túi xách'
+    : /\bba lo\b/.test(msgNorm) ? 'máy may ba lô'
+    : undefined;
+  const bankDetected = detectBankFromText(`${notif.appName} ${raw}`);
+  const accountNumber = msgNorm.match(/(?:so\s+tai\s+khoan|stk|tai\s+khoan)\s*[:#-]?\s*(\d{5,20})/i)?.[1];
+  const accountOwnerRaw = msgNorm.match(/(?:ten\s+tai\s+khoan|chu\s+tai\s+khoan|account\s+name)\s*[:#-]?\s*([a-z][a-z .'-]{1,48})/i)?.[1]?.trim().replace(/[.,;]+$/, '');
+  const accountOwner = accountOwnerRaw ? toVietnameseProperName(accountOwnerRaw) : undefined;
 
   return {
     id: `tx-${notif.id}`,
-    source: isZaloDeposit && !pkgNorm.includes('vcb') ? 'zalo' : 'bank',
+    source: isZalo ? 'zalo' : isMessenger ? 'messenger' : 'bank',
     senderRaw: rawCustomer || notif.sender,
-    customerName: matched.name || 'Khách chuyển khoản',
+    customerName: matched.name || rawCustomer || 'Khách chuyển khoản',
     phone: matched.phone,
     address: matched.address,
     amount,
     bankName: bankDetected?.bankName || (isBankApp ? notif.appName : undefined),
+    bankAccountNumber: accountNumber,
+    bankAccountOwner: accountOwner,
     productHint,
     noteContent: notif.message,
     notificationId: notif.id,

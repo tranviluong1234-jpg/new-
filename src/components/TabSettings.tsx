@@ -136,6 +136,7 @@ import {
   speakVietnamese,
   verifyDownloadedVoicePersonas,
   VOICE_PERSONAS,
+  isFunnyOfflineVoicePersona,
 } from '../utils/tts';
 import { ApiKeyCard } from './ApiKeyCard';
 import { WeatherCalendarWidgetPicker } from './WeatherCalendarWidgetPicker';
@@ -374,6 +375,7 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
   >([]);
   const [activeNativeEngine, setActiveNativeEngine] = useState<string>('');
   const [loadingTtsCatalog, setLoadingTtsCatalog] = useState<boolean>(false);
+  const [offlineVoiceNote, setOfflineVoiceNote] = useState<string>('');
   const [defaultAssistantStatus, setDefaultAssistantStatus] = useState<DefaultAssistantStatus | null>(null);
   const [defaultAssistantNote, setDefaultAssistantNote] = useState<string>('');
   const [checkingDefaultAssist, setCheckingDefaultAssist] = useState(false);
@@ -384,9 +386,27 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
       if (isNativeAndroid()) {
         const snap = await nativeGetNativeTtsVoices();
         if (snap) {
+          const availableVoices = Array.isArray(snap.voices) ? snap.voices : [];
           setTtsEngines(Array.isArray(snap.engines) ? snap.engines : []);
-          setTtsVoices(Array.isArray(snap.voices) ? snap.voices : []);
+          setTtsVoices(availableVoices);
           setActiveNativeEngine(snap.currentEngine || '');
+          if (isFunnyOfflineVoicePersona(settings.voicePersona)) {
+            const offlineVietnamese = availableVoices.filter((v) => v.isVietnamese && !v.networkRequired);
+            if (!offlineVietnamese.length) {
+              setOfflineVoiceNote('Máy chưa có gói giọng Việt offline. Đang dùng giọng vi-VN mặc định của hệ thống; vào Cài đặt Android → Ngôn ngữ & nhập liệu → Chuyển văn bản thành giọng nói để tải dữ liệu tiếng Việt.');
+            } else {
+              const femaleHints = ['female', 'fem', 'woman', 'girl', 'mai', 'linh', 'lan', 'hoa', 'thuy', 'thúy', 'yen', 'yến', 'ngoc', 'ngọc', 'my', 'mỹ', 'nu'];
+              const femaleOffline = offlineVietnamese.find((v) => femaleHints.some((hint) => v.name.toLowerCase().includes(hint)));
+              const selectedOffline = femaleOffline || offlineVietnamese[0];
+              if (!settings.nativeTtsVoiceName) {
+                onUpdateSettings({ nativeTtsVoiceName: selectedOffline.name });
+                void nativeSetNativeTtsVoiceConfig({ nativeVoiceName: selectedOffline.name });
+              }
+              setOfflineVoiceNote(femaleOffline
+                ? `Đã chọn giọng tiếng Việt offline: ${selectedOffline.name}.`
+                : `Đã chọn giọng tiếng Việt offline: ${selectedOffline.name}. Android không cung cấp thông tin giới tính rõ ràng cho voice này; nếu nghe chưa đúng giọng nữ, hãy chọn voice nữ khác trong danh sách.`);
+            }
+          }
           return;
         }
       }
@@ -3375,6 +3395,14 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
               </button>
             </div>
 
+            {settings.voicePersona === 'funny_girl_offline' && (
+              <div className="rounded-xl border border-violet-300/50 bg-violet-500/10 p-3 text-[11px] app-text-muted">
+                <strong className="text-violet-700 dark:text-violet-300">Nữ hài hước · Offline ưu tiên</strong>
+                <p className="mt-1">Tốc độ preset 1.12x · Cao độ 1.10x. Giọng được tổng hợp trực tiếp bởi Android TTS, không tải audio từ mạng. Có thể chỉnh tốc độ/cao độ thủ công bên trên.</p>
+                {offlineVoiceNote && <p className="mt-1">{offlineVoiceNote}</p>}
+              </div>
+            )}
+
             {ttsEngines.length > 0 && (
               <div className="space-y-1">
                 <label htmlFor="vl-tts-engine" className="text-[11px] font-bold app-text-muted block">
@@ -3456,8 +3484,8 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
                 <div>
                   <div className="flex items-center justify-between text-[11px] app-text-muted font-semibold">
                     <span>{voice.regionLabel}</span>
-                    <span className={downloaded ? 'text-emerald-700 dark:text-emerald-300 font-bold' : ''}>
-                      {isDownloading ? 'Đang tải...' : downloaded ? 'Đã tải' : 'Chưa tải'}
+                    <span className={downloaded || voice.id === 'funny_girl_offline' ? 'text-emerald-700 dark:text-emerald-300 font-bold' : ''}>
+                      {isDownloading ? 'Đang tải...' : voice.id === 'funny_girl_offline' ? 'TTS hệ thống · Offline' : downloaded ? 'Đã tải' : 'Chưa tải'}
                     </span>
                   </div>
                   <p className="text-sm font-extrabold mt-1.5">{voice.name}</p>
@@ -3469,6 +3497,20 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
                   disabled={isDownloading}
                   onClick={async () => {
                     setVoiceDownloadError('');
+                    if (voice.id === 'funny_girl_offline') {
+                      const offlineVi = ttsVoices.filter((v) => v.isVietnamese && !v.networkRequired);
+                      const femaleHints = ['female', 'fem', 'woman', 'girl', 'mai', 'linh', 'lan', 'hoa', 'thuy', 'thúy', 'yen', 'yến', 'ngoc', 'ngọc', 'my', 'mỹ', 'nu'];
+                      const selected = offlineVi.find((v) => femaleHints.some((hint) => v.name.toLowerCase().includes(hint))) || offlineVi[0];
+                      const nextVoiceName = selected?.name || '';
+                      onUpdateSettings({ voicePersona: voice.id, speechRate: 1.12, voicePitch: 1.10, nativeTtsVoiceName: nextVoiceName });
+                      setGlobalTtsMeta({ persona: voice.id, speechRate: 1.12, customPitch: 1.10, nativeVoiceName: nextVoiceName });
+                      setGlobalTtsVoiceCustomization({ customPitch: 1.10, nativeVoiceName: nextVoiceName });
+                      void nativeSetNativeTtsVoiceConfig({ customPitch: 1.10, nativeVoiceName: nextVoiceName });
+                      if (!selected) setOfflineVoiceNote('Không tìm thấy gói giọng Việt offline. Android sẽ dùng giọng vi-VN mặc định; tải dữ liệu tiếng Việt trong cài đặt Text-to-Speech của máy.');
+                      else setOfflineVoiceNote(`Đang dùng voice offline: ${selected.name}.`);
+                      speakVietnamese('Báo cáo sếp, em đã vào vị trí. Việc khó cứ để em xử lý, miễn là số tiền và tên khách không được sai một ly.', { volume: settings.assistantVolume, persona: voice.id, rate: 1.12, pitch: 1.10, nativeVoiceName: nextVoiceName, enabled: true, interrupt: true });
+                      return;
+                    }
                     if (downloaded) {
                       onUpdateSettings({ voicePersona: voice.id });
                       await previewVoicePersona(voice.id, settings.assistantVolume);
@@ -3497,9 +3539,11 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
                 >
                   {isDownloading
                     ? 'Đang tải...'
-                    : downloaded
+                    : voice.id === 'funny_girl_offline'
                       ? 'Chọn & Nghe thử'
-                      : 'Tải về & Nghe'}
+                      : downloaded
+                        ? 'Chọn & Nghe thử'
+                        : 'Tải về & Nghe'}
                 </button>
               </div>
             );

@@ -457,6 +457,22 @@ body.vl-video-portal-active {
 body.vl-video-portal-active > #root {
   pointer-events: none !important;
 }
+html.vl-video-immersive,
+body.vl-video-immersive,
+body.vl-video-immersive > #root {
+  width: 100% !important;
+  height: 100% !important;
+  min-height: 100% !important;
+  max-height: 100dvh !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  overflow: hidden !important;
+  background: #000000 !important;
+  overscroll-behavior: none !important;
+}
+body.vl-video-immersive > #root {
+  pointer-events: none !important;
+}
 
 /* Print 1/1 Single Page Invoice (A4 White Background, Black Ink) */
 @media print {

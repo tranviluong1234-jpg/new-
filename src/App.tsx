@@ -60,6 +60,7 @@ import {
   nativeAcknowledgeVoiceCommand,
   nativeCallPhone,
   nativeUpsertBusinessContact,
+  nativeRequestContactsWritePermission,
   AdaptiveVoiceDiagnosticsSnapshot,
   addAssistantBackgroundStateListener,
   BackgroundAssistantStatusSnapshot,
@@ -71,6 +72,7 @@ import {
   nativeReplayLastNotificationTenTimes,
   nativeSetAssistantSwitchConfig,
   nativeSetBackgroundAssistantEnabled,
+  nativeSetWorkAssistantAudioState,
   nativeSetPocketDetectionConfig,
   nativeSyncNotificationTtsConfig,
   nativeSyncSystemBarTheme,
@@ -104,14 +106,8 @@ import {
   verifyDownloadedVoicePersonas,
   VoiceRuntimeState,
 } from './utils/tts';
-import {
-  detectCustomerInquiry,
-  recordCustomerInquiry,
-} from './utils/customerInquiryStore';
-import {
-  parseIncomingTransferNotification,
-  parseVietnameseMoneyPhrase,
-} from './utils/voiceBusinessParser';
+import { parseIncomingTransferNotification, parseVietnameseMoneyPhrase } from './utils/voiceBusinessParser';
+import { detectCustomerInquiry, recordCustomerInquiry } from './utils/customerInquiryStore';
 import { initFirebaseConfig } from './services/firebaseConfig';
 import {
   getGoogleAccessToken,
@@ -145,6 +141,8 @@ import {
 } from './services/shopLocationService';
 import {
   analyzeNotificationForProactivePrompt,
+  isDepositWorkflowHistoryItem,
+  isWorkAssistantHistorySourceItem,
   isWithinProactiveQuietHours,
   loadProactiveSuggestions,
   PROACTIVE_GROUP_LABELS,
@@ -410,6 +408,7 @@ export default function App() {
   } | null>(null);
   const [incomingTransferAlert, setIncomingTransferAlert] =
     useState<ParsedTransferAlert | null>(null);
+  const [incomingTransferWorkSuggestionId, setIncomingTransferWorkSuggestionId] = useState<string | null>(null);
   const [showExistingOrderPicker, setShowExistingOrderPicker] = useState(false);
   const [calendarToast, setCalendarToast] = useState<string | null>(null);
   const [calendarReminders, setCalendarReminders] = useState<CalendarReminderRecord[]>(() => {
@@ -499,14 +498,35 @@ export default function App() {
   const [pinInput, setPinInput] = useState('');
   const [wakeTestSignal, setWakeTestSignal] = useState(0);
   const [wakeTestRemainder, setWakeTestRemainder] = useState<string | undefined>(undefined);
+  const [wakeTestWindowMs, setWakeTestWindowMs] = useState<number | undefined>(undefined);
+  const [wakeWindowCancelSignal, setWakeWindowCancelSignal] = useState(0);
   const [activeProactiveVoiceSuggestion, setActiveProactiveVoiceSuggestion] = useState<ProactiveNotifSuggestion | null>(null);
   const [nativeBubbleOverlayActive, setNativeBubbleOverlayActive] = useState(false);
   const nativeBubbleOverlayActiveRef = useRef(nativeBubbleOverlayActive);
   nativeBubbleOverlayActiveRef.current = nativeBubbleOverlayActive;
   const proactiveReplyTimerRef = useRef<number | null>(null);
-  const proactiveReplyRetryRef = useRef(false);
+  const workAssistantQueueRef = useRef<ProactiveNotifSuggestion[]>([]);
+  const workAssistantActiveRef = useRef(false);
+  const workAssistantActiveSuggestionRef = useRef<ProactiveNotifSuggestion | null>(null);
+  const workAssistantUtteranceIdRef = useRef<string | null>(null);
+  const workAssistantStartTimerRef = useRef<number | null>(null);
+  const workAssistantProcessedHistoryRef = useRef<Set<string>>(new Set());
+  const workAssistantProcessedHydratedRef = useRef(false);
+  const workAssistantVoiceReplyRef = useRef<string | null>(null);
+  const workAssistantActionModalRef = useRef(false);
+  const workAssistantHistoryInquiryProcessedRef = useRef<Set<string>>(new Set());
+  const workAssistantHistoryInquiryHydratedRef = useRef(false);
   const proactiveReplyHandlerRef = useRef<((command: string) => boolean) | null>(null);
-  useEffect(() => () => { if (proactiveReplyTimerRef.current) window.clearTimeout(proactiveReplyTimerRef.current); }, []);
+  useEffect(() => {
+    // Recover cleanly if Android killed the app while a Work Assistant prompt was active.
+    void nativeSetWorkAssistantAudioState(false);
+    return () => {
+      if (proactiveReplyTimerRef.current) window.clearTimeout(proactiveReplyTimerRef.current);
+      if (workAssistantStartTimerRef.current) window.clearTimeout(workAssistantStartTimerRef.current);
+      void nativeSetWorkAssistantAudioState(false);
+      audioTaskManager.resumeNotificationReading();
+    };
+  }, []);
   const [proactiveSuggestions, setProactiveSuggestions] = useState<ProactiveNotifSuggestion[]>(
     loadProactiveSuggestions
   );
@@ -945,7 +965,7 @@ export default function App() {
 
   const replayTimersRef = useRef<number[]>([]);
   const handleIncomingNotificationRef = useRef<
-    (item: NotificationItem, opts?: { skipJsTts?: boolean; logLine?: string }) => void
+    (item: NotificationItem, opts?: { skipJsTts?: boolean; allowTts?: boolean; logLine?: string }) => void
   >(() => {});
 
   // Wait until React mounts first frame & appStateChange listener is attached before hiding SplashScreen
@@ -1687,6 +1707,10 @@ export default function App() {
               second: '2-digit',
             }),
             logLine: r.logLine,
+            timestampMs: Number(r.timestamp || Date.now()),
+            packageName: String(r.packageName || ''),
+            sender: String(r.sender || ''),
+            message: String(r.message || ''),
           }));
         return [...additions, ...prev].slice(0, 60);
       });
@@ -1875,11 +1899,12 @@ export default function App() {
             appName,
             sender,
             message,
-            timestamp: new Date(now).toISOString(),
+            timestamp: new Date(postTime > 0 ? postTime : now).toISOString(),
             readAloud: true,
           },
           {
             skipJsTts: Boolean(payload?.spokenByNative),
+            allowTts: payload?.readerAllowed !== false,
             logLine: typeof payload?.logLine === 'string' ? payload.logLine : undefined,
           }
         );
@@ -2343,16 +2368,75 @@ export default function App() {
   };
 
   const handleSyncAllPhoneContacts = async () => {
-    const result = { added: 0, updated: 0, failed: 0, skipped: 0 };
+    const result: { added: number; updated: number; failed: number; skipped: number; errors: string[]; permissionDenied?: boolean } = {
+      added: 0, updated: 0, failed: 0, skipped: 0, errors: [],
+    };
+    if (!customers.length) return result;
+
+    // Request runtime access once before starting the batch instead of turning the
+    // first permission denial into a generic "failed 1" contact result.
+    const permission = await nativeRequestContactsWritePermission();
+    if (!permission.granted) {
+      result.permissionDenied = true;
+      result.skipped = customers.filter((customer) => !normalizeVNPhone(customer.phone || '').replace(/[^0-9]/g, '')).length;
+      result.failed = customers.length - result.skipped;
+      result.errors.push(`${permission.errorCode || 'CONTACT_PERMISSION_DENIED'}: ${permission.error || 'Chưa được cấp quyền đọc/ghi danh bạ.'}`);
+      console.error('[VL_CONTACT_SYNC] permission denied', permission);
+      return result;
+    }
+
     for (let offset = 0; offset < customers.length; offset += 20) {
       const batch = customers.slice(offset, offset + 20);
       for (const customer of batch) {
         const phone = normalizeVNPhone(customer.phone || '');
-        if (!phone || phone.replace(/[^0-9]/g, '').length < 8) { result.skipped += 1; continue; }
-        const saved = await nativeUpsertBusinessContact({ name: normalizeVietnamesePersonName(customer.name), phone, address: normalizeVietnameseAddress(customer.address || ''), androidContactId: customer.androidContactId });
-        if (saved?.ok && saved.rawContactId) setCustomers((prev) => prev.map((item) => item.id === customer.id ? { ...item, androidContactId: String(saved.rawContactId) } : item));
-        if (!saved?.ok) { result.failed += 1; if (saved?.permissionDenied) { result.failed += customers.length - offset - batch.indexOf(customer) - 1; return result; } }
-        else if (saved.action === 'updated') result.updated += 1; else result.added += 1;
+        const digits = phone.replace(/[^0-9]/g, '');
+        if (digits.length < 8) {
+          result.skipped += 1;
+          result.errors.push(`${customer.name || 'Khách không tên'}: thiếu số điện thoại hợp lệ (MISSING_OR_INVALID_PHONE).`);
+          continue;
+        }
+
+        try {
+          const saved = await nativeUpsertBusinessContact({
+            name: normalizeVietnamesePersonName(customer.name),
+            phone,
+            address: normalizeVietnameseAddress(customer.address || ''),
+            androidContactId: customer.androidContactId,
+          });
+          if (!saved.ok) {
+            result.failed += 1;
+            const maskedPhone = digits.length > 4 ? `••••${digits.slice(-4)}` : '****';
+            const detail = `${customer.name} (${maskedPhone}): ${saved.errorCode || 'CONTACT_SYNC_FAILED'} – ${saved.error || 'Không rõ nguyên nhân.'}`;
+            result.errors.push(detail);
+            console.error('[VL_CONTACT_SYNC] customer failed', { customerId: customer.id, name: customer.name, phoneLast4: digits.slice(-4), ...saved });
+            if (saved.permissionDenied) {
+              result.permissionDenied = true;
+              const remaining = customers.length - offset - batch.indexOf(customer) - 1;
+              result.skipped += remaining;
+              result.errors.push(`Đã dừng đồng bộ phần còn lại vì quyền danh bạ bị từ chối/thu hồi (${remaining} khách chưa xử lý).`);
+              return result;
+            }
+            continue;
+          }
+
+          if (saved.rawContactId) {
+            setCustomers((prev) => prev.map((item) => item.id === customer.id
+              ? { ...item, androidContactId: String(saved.rawContactId) }
+              : item));
+          }
+          if (saved.action === 'updated') result.updated += 1;
+          else result.added += 1;
+          if (saved.warning) result.errors.push(`${customer.name}: ${saved.warning}`);
+          console.info('[VL_CONTACT_SYNC] customer saved', {
+            customerId: customer.id, action: saved.action, rawContactId: saved.rawContactId,
+            addressSaved: saved.addressSaved, phoneLast4: digits.slice(-4),
+          });
+        } catch (error) {
+          result.failed += 1;
+          const message = error instanceof Error ? error.message : String(error);
+          result.errors.push(`${customer.name} (${phone}): SYNC_LOOP_EXCEPTION – ${message}`);
+          console.error('[VL_CONTACT_SYNC] unexpected customer exception', customer.id, error);
+        }
       }
     }
     return result;
@@ -3428,7 +3512,8 @@ export default function App() {
 
   const handleApplyDepositToExistingOrder = (
     orderId: string,
-    alert: ParsedTransferAlert
+    alert: ParsedTransferAlert,
+    workSuggestionId?: string | null
   ) => {
     const target = orders.find((o) => o.id === orderId);
     if (!target) return;
@@ -3468,12 +3553,73 @@ export default function App() {
     );
 
     setIncomingTransferAlert(null);
+    setIncomingTransferWorkSuggestionId(null);
     setShowExistingOrderPicker(false);
+    workAssistantActionModalRef.current = false;
+    if (workSuggestionId) {
+      const nextSuggestions = proactiveSuggestionsRef.current.map((suggestion) =>
+        suggestion.id === workSuggestionId ? { ...suggestion, status: 'ordered' as const } : suggestion
+      );
+      proactiveSuggestionsRef.current = nextSuggestions;
+      setProactiveSuggestions(nextSuggestions);
+      setActiveProactiveBanner((current) => (current?.id === workSuggestionId ? null : current));
+      setViewingProactiveOriginal((current) => (current?.id === workSuggestionId ? null : current));
+      finishWorkAssistantSession(workSuggestionId);
+    }
     dispatchActionTtsEvent('update', {
       entity: 'đơn hàng',
       label: target.orderCode,
       message: `Đã ghi nhận thêm ${formatVNMoneySpeech(alert.amount)} vào đơn ${target.orderCode} của ${target.customerName}. Còn lại ${formatVNMoneySpeech(newRemaining)}.`,
     });
+  };
+
+  const handleOpenExistingOrderPickerFromSuggestion = (suggestion: ProactiveNotifSuggestion) => {
+    const amount = Number(suggestion.extracted.amount || 0);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      showFloatingToast({ severity: 'warning', message: 'Tin nhắn chưa tách được số tiền cọc hợp lệ nên chưa thể cộng vào đơn cũ.' });
+      return;
+    }
+    const item: NotificationItem = {
+      id: suggestion.notificationId,
+      packageName: suggestion.packageName,
+      appName: suggestion.appName,
+      sender: suggestion.sender,
+      message: suggestion.rawMessage,
+      timestamp: suggestion.receivedAt,
+      readAloud: true,
+    };
+    const parsed = parseIncomingTransferNotification(item, customers);
+    const sourceLabel = `${suggestion.appName} ${suggestion.packageName}`;
+    const isZaloSource = /zalo/i.test(sourceLabel);
+    const isMessengerSource = /messenger|facebook/i.test(sourceLabel);
+    const transferText = stripAccentsLower(suggestion.rawMessage);
+    const isBankTransfer = Boolean(suggestion.extracted.bankName) ||
+      /(chuyen khoan|ngan hang|so tai khoan|stk|tai khoan)/.test(transferText);
+    const fallbackSource: ParsedTransferAlert['source'] = isZaloSource
+      ? 'zalo'
+      : isMessengerSource && !isBankTransfer
+        ? 'messenger'
+        : 'bank';
+    const fallbackAlert: ParsedTransferAlert = {
+      id: `tx-${suggestion.notificationId}`,
+      source: fallbackSource,
+      senderRaw: suggestion.sender,
+      customerName: suggestion.extracted.customerName || suggestion.sender || 'Khách hàng',
+      phone: suggestion.extracted.phone,
+      address: suggestion.extracted.address,
+      amount,
+      bankName: suggestion.extracted.bankName,
+      productHint: suggestion.extracted.productName,
+      noteContent: suggestion.rawMessage,
+      notificationId: suggestion.notificationId,
+    };
+    workAssistantActionModalRef.current = true;
+    setIncomingTransferAlert(parsed || fallbackAlert);
+    setIncomingTransferWorkSuggestionId(suggestion.id);
+    setShowExistingOrderPicker(true);
+    // This action replaces the yes/no voice confirmation, so close its 10-second
+    // listener and restore notification reading before showing the existing-order UI.
+    finishWorkAssistantSession(suggestion.id);
   };
 
   const upsertNotificationHistoryLog = (
@@ -3520,14 +3666,34 @@ export default function App() {
     });
   };
 
-  const handleReadNotification = (item: NotificationItem) => {
-    const speech = `Thông báo từ ${item.appName}. ${item.sender}: ${item.message}`;
-    speakVietnamese(speech, {
-      volume: settings.assistantVolume,
-      persona: settings.voicePersona,
-      enabled: true,
-      interrupt: true,
+  const enqueueReadOnlyNotificationSpeech = (
+    id: string,
+    appName: string,
+    sender: string,
+    message: string
+  ) => {
+    const speechText = `Thông báo từ ${appName}. ${sender ? `${sender}: ` : ''}${message}`;
+    const signature = stripAccentsLower(`read-only|${id}|${appName}|${sender}|${message}`).slice(0, 180);
+    audioTaskManager.enqueueOrSpeakNotification({
+      id,
+      signature,
+      text: speechText,
+      speakFn: () => {
+        const utteranceId = `NOTIFY_READ_ONLY:${id}`;
+        speakVietnamese(speechText, {
+          volume: settingsRef.current.assistantVolume,
+          persona: settingsRef.current.voicePersona,
+          enabled: true,
+          interrupt: false,
+          channel: 'notification',
+          onEnd: () => console.info(`[${utteranceId}] completed; no Work Assistant or microphone callback.`),
+        });
+      },
     });
+  };
+
+  const handleReadNotification = (item: NotificationItem) => {
+    enqueueReadOnlyNotificationSpeech(`manual:${item.id}`, item.appName, item.sender, item.message);
     setNotifications((prev) => prev.map((n) => (n.id === item.id ? { ...n, readAloud: true } : n)));
     upsertNotificationHistoryLog(item, { markRead: true });
   };
@@ -3558,11 +3724,43 @@ export default function App() {
   };
 
   const handleReplayHistoryLog = (entry: NotificationLogEntry) => {
-    speakVietnamese(`Thông báo từ ${entry.appName}. ${entry.content}`, {
-      volume: settings.assistantVolume,
-      persona: settings.voicePersona,
-      enabled: true,
-      interrupt: true,
+    enqueueReadOnlyNotificationSpeech(
+      `history:${entry.id}`,
+      entry.appName,
+      entry.sender || '',
+      entry.message || entry.content
+    );
+  };
+
+  const finishWorkAssistantSession = (suggestionId?: string) => {
+    const active = workAssistantActiveSuggestionRef.current;
+    if (suggestionId) {
+      // A user may dismiss a queued card before its voice turn starts.
+      workAssistantQueueRef.current = workAssistantQueueRef.current.filter((item) => item.id !== suggestionId);
+      if (active && active.id !== suggestionId) return;
+    }
+    if (active && (!suggestionId || active.id === suggestionId)) {
+      // Stop only the fixed Work Assistant confirmation listener when its prompt closes.
+      setWakeWindowCancelSignal((value) => value + 1);
+    }
+    if (proactiveReplyTimerRef.current) {
+      window.clearTimeout(proactiveReplyTimerRef.current);
+      proactiveReplyTimerRef.current = null;
+    }
+    if (workAssistantStartTimerRef.current) {
+      window.clearTimeout(workAssistantStartTimerRef.current);
+      workAssistantStartTimerRef.current = null;
+    }
+    workAssistantActiveRef.current = false;
+    workAssistantActiveSuggestionRef.current = null;
+    workAssistantUtteranceIdRef.current = null;
+    setWakeTestWindowMs(undefined);
+    setActiveProactiveVoiceSuggestion(null);
+    workAssistantVoiceReplyRef.current = null;
+    // Release the native notification-TTS gate before draining its queued JS speech.
+    void nativeSetWorkAssistantAudioState(false).finally(() => {
+      audioTaskManager.resumeNotificationReading();
+      window.setTimeout(() => startNextWorkAssistantPrompt(), 300);
     });
   };
 
@@ -3576,18 +3774,21 @@ export default function App() {
     setViewingProactiveOriginal((cur) => (cur?.id === sug.id ? null : cur));
 
     setOrderPrefill({
-      customerName: sug.extracted.customerName || '',
+      customerName: normalizeVietnamesePersonName(sug.extracted.customerName || sug.sender || '').toLocaleUpperCase('vi-VN'),
       phone: sug.extracted.phone || '',
+      address: sug.extracted.address ? normalizeVietnameseAddress(sug.extracted.address) : '',
       productName: sug.extracted.productName || '',
-      depositAmount:
-        sug.group === 'bank_transfer' && sug.extracted.amount ? sug.extracted.amount : undefined,
-      depositMethod: sug.group === 'bank_transfer' ? 'transfer' : undefined,
+      depositAmount: sug.extracted.amount,
+      depositMethod: sug.extracted.bankName || sug.group === 'bank_transfer' ? 'transfer' : undefined,
       bankName: sug.extracted.bankName,
+      bankAccountNumber: sug.extracted.bankAccountNumber || '',
+      bankAccountOwner: sug.extracted.bankAccountOwner || '',
       deliveryDate: sug.extracted.deliveryDate,
       notes: sug.extracted.notes,
       autoFillNotice: `Gợi ý từ thông báo ${sug.appName} — anh kiểm tra lại trước khi xác nhận lưu đơn.`,
     });
     handleSelectTab('orders');
+    finishWorkAssistantSession(sug.id);
   };
 
   const handleSaveCustomerReminderFromSuggestion = (sug: ProactiveNotifSuggestion) => {
@@ -3657,6 +3858,7 @@ export default function App() {
     setProactiveSuggestions(nextSuggestions);
     setActiveProactiveBanner((cur) => (cur?.id === sug.id ? null : cur));
     setViewingProactiveOriginal((cur) => (cur?.id === sug.id ? null : cur));
+    finishWorkAssistantSession(sug.id);
 
     showFloatingToast({
       severity: 'success',
@@ -3673,6 +3875,7 @@ export default function App() {
     proactiveSuggestionsRef.current = nextList;
     setProactiveSuggestions(nextList);
     setActiveProactiveBanner((cur) => (cur?.id === suggestionId ? null : cur));
+    finishWorkAssistantSession(suggestionId);
   };
 
   const handleDismissProactiveSuggestion = (suggestionId: string) => {
@@ -3682,108 +3885,425 @@ export default function App() {
     proactiveSuggestionsRef.current = nextList;
     setProactiveSuggestions(nextList);
     setActiveProactiveBanner((cur) => (cur?.id === suggestionId ? null : cur));
+    finishWorkAssistantSession(suggestionId);
   };
 
-  const beginProactiveVoiceReply = (sug: ProactiveNotifSuggestion) => {
-    setActiveProactiveVoiceSuggestion(sug);
-    proactiveReplyRetryRef.current = false;
-    if (proactiveReplyTimerRef.current) window.clearTimeout(proactiveReplyTimerRef.current);
-    setWakeTestRemainder(undefined);
-    setWakeTestSignal((v) => v + 1);
-    proactiveReplyTimerRef.current = window.setTimeout(() => {
-      if (proactiveReplyRetryRef.current) {
-        setActiveProactiveVoiceSuggestion(null);
+  const startNextWorkAssistantPrompt = () => {
+    if (workAssistantActiveRef.current || workAssistantQueueRef.current.length === 0) return;
+    if (typeof document !== 'undefined' && document.visibilityState !== 'visible') return;
+    if (workAssistantActionModalRef.current) {
+      if (workAssistantStartTimerRef.current) window.clearTimeout(workAssistantStartTimerRef.current);
+      workAssistantStartTimerRef.current = window.setTimeout(() => {
+        workAssistantStartTimerRef.current = null;
+        startNextWorkAssistantPrompt();
+      }, 350);
+      return;
+    }
+
+    const audioState = audioTaskManager.getSnapshot();
+    if (audioState.isListening || audioState.isAssistantSpeaking || audioState.isNotificationSpeaking) {
+      if (workAssistantStartTimerRef.current) window.clearTimeout(workAssistantStartTimerRef.current);
+      workAssistantStartTimerRef.current = window.setTimeout(() => {
+        workAssistantStartTimerRef.current = null;
+        startNextWorkAssistantPrompt();
+      }, 350);
+      return;
+    }
+
+    const next = workAssistantQueueRef.current.shift();
+    if (!next) return;
+    workAssistantActiveRef.current = true;
+    workAssistantActiveSuggestionRef.current = next;
+    setActiveProactiveVoiceSuggestion(next);
+    setActiveProactiveBanner(next);
+    workAssistantVoiceReplyRef.current = null;
+    const utteranceId = `WORK_ASSISTANT_CONFIRM:${next.id}:${Date.now()}`;
+    workAssistantUtteranceIdRef.current = utteranceId;
+
+    // Pause the JS read-only queue synchronously before asking Native to gate its
+    // notification channel. This closes the small race where a new notification could
+    // start speaking while the Capacitor call is in flight. Media/YouTube/NativeMusic
+    // are not stopped here; the existing AudioTaskManager may only pause them temporarily
+    // during the later microphone window and restores them when that window ends.
+    audioTaskManager.pauseNotificationReading();
+    void nativeSetWorkAssistantAudioState(true).then((gateReady) => {
+      if (workAssistantUtteranceIdRef.current !== utteranceId) return;
+      if (!gateReady) {
+        audioTaskManager.resumeNotificationReading();
+        console.warn('[WORK_ASSISTANT_CONFIRM] Native notification audio gate unavailable; skip overlapping speech and save item to History.');
+        handleDeferProactiveSuggestion(next.id);
+        showFloatingToast({ severity: 'warning', message: 'Chưa khóa được luồng đọc thông báo an toàn. Gợi ý đã được lưu vào Lịch sử trợ lý công việc.' });
         return;
       }
-      proactiveReplyRetryRef.current = true;
-      speakVietnamese('Anh Lương, anh muốn tạo đơn hay để sau ạ?', {
-        volume: settingsRef.current.assistantVolume,
-        persona: settingsRef.current.voicePersona,
-        enabled: settingsRef.current.assistantEnabled,
-        interrupt: true,
-        channel: 'notification',
-        onEnd: () => setWakeTestSignal((v) => v + 1),
-      });
-      proactiveReplyTimerRef.current = window.setTimeout(() => setActiveProactiveVoiceSuggestion(null), 12000);
-    }, 12000);
+      try {
+        let workPromptActuallyStarted = false;
+        speakVietnamese(next.speechPrompt, {
+          volume: settingsRef.current.assistantVolume,
+          persona: settingsRef.current.voicePersona,
+          enabled: settingsRef.current.assistantEnabled && settingsRef.current.proactiveNotifVoiceEnabled !== false,
+          interrupt: false,
+          channel: 'assistant',
+          onStart: () => {
+            if (workAssistantUtteranceIdRef.current !== utteranceId) return;
+            workPromptActuallyStarted = settingsRef.current.assistantVolume > 0;
+            console.info(`[${utteranceId}] TTS started.`);
+          },
+          onEnd: () => {
+            // Only this exact WORK_ASSISTANT_CONFIRM utterance may open the 10-second mic window.
+            if (workAssistantUtteranceIdRef.current !== utteranceId) return;
+            if (!workPromptActuallyStarted) {
+              console.warn(`[${utteranceId}] TTS did not start; microphone window was not opened.`);
+              handleDeferProactiveSuggestion(next.id);
+              showFloatingToast({ severity: 'warning', message: 'Chưa phát được câu hỏi xác nhận. Đã lưu giao dịch vào Lịch sử trợ lý công việc.' });
+              return;
+            }
+            console.info(`[${utteranceId}] question completed; opening fixed 10s confirmation window.`);
+            beginProactiveVoiceReply(next, utteranceId);
+          },
+        });
+      } catch (error) {
+        console.warn('[WORK_ASSISTANT_CONFIRM] TTS dispatch failed', error);
+        handleDeferProactiveSuggestion(next.id);
+      }
+    }).catch((error) => {
+      audioTaskManager.resumeNotificationReading();
+      console.warn('[WORK_ASSISTANT_CONFIRM] Audio gate setup failed', error);
+      handleDeferProactiveSuggestion(next.id);
+    });
+  };
+
+  const beginProactiveVoiceReply = (sug: ProactiveNotifSuggestion, utteranceId: string) => {
+    if (workAssistantUtteranceIdRef.current !== utteranceId) return;
+    setActiveProactiveVoiceSuggestion(sug);
+    setWakeTestRemainder(undefined);
+    setWakeTestWindowMs(10_000);
+    setWakeTestSignal((v) => v + 1);
+
+    // Safety net: if microphone permission/session cannot start on this device,
+    // the work item is still closed and saved in History instead of hanging forever.
+    if (proactiveReplyTimerRef.current) window.clearTimeout(proactiveReplyTimerRef.current);
+    proactiveReplyTimerRef.current = window.setTimeout(() => {
+      if (workAssistantActiveSuggestionRef.current?.id !== sug.id) return;
+      handleDeferProactiveSuggestion(sug.id);
+      showFloatingToast({ severity: 'info', message: 'Đã hết 10 giây nghe trả lời. Gợi ý đã được lưu trong Lịch sử trợ lý công việc.' });
+    }, 10_800);
   };
 
   const handleReplayProactiveSuggestion = (sug: ProactiveNotifSuggestion) => {
-    if (settings.proactiveNotifVoiceEnabled === false) return;
-    speakVietnamese(sug.speechPrompt, {
-      volume: settings.assistantVolume,
-      persona: settings.voicePersona,
-      enabled: true,
-      interrupt: true,
-      channel: 'notification',
-      onEnd: () => beginProactiveVoiceReply(sug),
-    });
+    if (settingsRef.current.proactiveNotifVoiceEnabled === false || !settingsRef.current.assistantEnabled) return;
+    if (!workAssistantQueueRef.current.some((item) => item.id === sug.id) && workAssistantActiveSuggestionRef.current?.id !== sug.id) {
+      workAssistantQueueRef.current.push(sug);
+    }
+    startNextWorkAssistantPrompt();
   };
 
   const handleProactiveVoiceReply = (command: string): boolean => {
-    const pending = activeProactiveVoiceSuggestion;
-    if (!pending) return false;
-    if (proactiveReplyTimerRef.current) window.clearTimeout(proactiveReplyTimerRef.current);
-    const normalized = stripAccentsLower(command);
+    const pending = workAssistantActiveSuggestionRef.current || activeProactiveVoiceSuggestion;
+    if (!pending || !workAssistantActiveRef.current) return false;
+    const normalized = stripAccentsLower(command).replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+    const no = /(^|\s)(khong|khong can|bo qua|huy|de sau|khong tao)(\s|$)/.test(normalized);
+    const yes = /(^|\s)(co|u|uh|tao don|lap don|dong y|duoc|ok|oke|yes|lam di|giao dich moi)(\s|$)/.test(normalized);
+
     if (pending.possibleDuplicate) {
       if (/\b(trung|lap lai|da nhan|giong giao dich|giao dich cu)\b/.test(normalized)) {
-        setActiveProactiveVoiceSuggestion(null);
         handleDeferProactiveSuggestion(pending.id);
         return true;
       }
-      if (/\b(giao dich moi|moi|khac|tao don|lap don)\b/.test(normalized)) {
-        setActiveProactiveVoiceSuggestion(null);
-        handleCreateOrderFromProactiveSuggestion(pending);
-        return true;
-      }
-    } else if (/\b(co|tao don|lap don|dong y|duoc|ok)\b/.test(normalized)) {
-      setActiveProactiveVoiceSuggestion(null);
-      handleCreateOrderFromProactiveSuggestion(pending);
-      return true;
     }
-    if (/\b(de sau|de luc khac|luu lai|xu ly sau)\b/.test(normalized)) {
-      setActiveProactiveVoiceSuggestion(null);
-      handleDeferProactiveSuggestion(pending.id);
-      return true;
-    }
-    if (/\b(khong|khong can|bo qua|huy)\b/.test(normalized)) {
-      setActiveProactiveVoiceSuggestion(null);
+    if (no) {
       handleDismissProactiveSuggestion(pending.id);
+      showFloatingToast({ severity: 'info', message: 'Đã lưu lựa chọn Không vào Lịch sử trợ lý công việc.' });
       return true;
     }
-    if (!proactiveReplyRetryRef.current) {
-      proactiveReplyRetryRef.current = true;
-      speakVietnamese(pending.possibleDuplicate ? 'Anh xác nhận đây là giao dịch mới hay giao dịch trùng đã nhận rồi ạ?' : 'Em chưa nghe rõ. Anh nói có để tạo đơn, hoặc để sau nhé.', {
-        volume: settingsRef.current.assistantVolume,
-        persona: settingsRef.current.voicePersona,
-        enabled: true,
-        interrupt: true,
-        channel: 'notification',
-        onEnd: () => setWakeTestSignal((v) => v + 1),
-      });
-      proactiveReplyTimerRef.current = window.setTimeout(() => setActiveProactiveVoiceSuggestion(null), 12000);
+    if (yes) {
+      if (pending.group === 'delivery_warranty') {
+        handleSaveCustomerReminderFromSuggestion(pending);
+      } else if (pending.group === 'customer_inquiry') {
+        setViewingProactiveOriginal(pending);
+        finishWorkAssistantSession(pending.id);
+      } else {
+        handleCreateOrderFromProactiveSuggestion(pending);
+      }
       return true;
     }
-    setActiveProactiveVoiceSuggestion(null);
-    return false;
+
+    // An unclear reply must not leak into the general assistant and start a second task.
+    handleDeferProactiveSuggestion(pending.id);
+    showFloatingToast({ severity: 'info', message: 'Chưa nhận được câu trả lời Có/Không rõ ràng. Đã lưu gợi ý vào Lịch sử trợ lý công việc.' });
+    return true;
   };
   proactiveReplyHandlerRef.current = handleProactiveVoiceReply;
 
+  const handleWorkAssistantListenWindowCommand = (command: string): boolean => {
+    if (!workAssistantActiveRef.current || !workAssistantActiveSuggestionRef.current) return false;
+    // Keep the microphone window open for the full ten seconds; consume only the first answer.
+    if (!workAssistantVoiceReplyRef.current) {
+      workAssistantVoiceReplyRef.current = command.trim();
+      console.info('[WORK_ASSISTANT_CONFIRM] Voice answer captured; waiting for fixed 10s window end.');
+    }
+    return true;
+  };
+
+  const handleWorkAssistantListenWindowEnded = () => {
+    const pending = workAssistantActiveSuggestionRef.current;
+    if (!pending) return;
+    const answer = workAssistantVoiceReplyRef.current;
+    if (answer) {
+      handleProactiveVoiceReply(answer);
+      return;
+    }
+    handleDeferProactiveSuggestion(pending.id);
+    showFloatingToast({ severity: 'info', message: 'Đã hết 10 giây nghe trả lời. Gợi ý đã được lưu trong Lịch sử trợ lý công việc.' });
+  };
+
+  // Work Assistant scans persisted History rows only. Notification ingestion itself never
+  // runs the detector; this is the single entry point for deposit/transfer recognition.
+  useEffect(() => {
+    if (!appReady || settings.proactiveNotifAssistantEnabled === false) return;
+
+    if (!workAssistantProcessedHydratedRef.current) {
+      workAssistantProcessedHydratedRef.current = true;
+      try {
+        const raw = localStorage.getItem('vl_work_assistant_processed_history_v1');
+        const ids = raw ? JSON.parse(raw) : [];
+        if (Array.isArray(ids)) workAssistantProcessedHistoryRef.current = new Set(ids.filter((id) => typeof id === 'string'));
+      } catch {
+        workAssistantProcessedHistoryRef.current = new Set();
+      }
+    }
+
+    const processed = workAssistantProcessedHistoryRef.current;
+    const orderedHistory = [...notificationLogs].reverse();
+    const newlyProcessedIds: string[] = [];
+    const addedSuggestions: ProactiveNotifSuggestion[] = [];
+
+    for (const entry of orderedHistory) {
+      if (!entry.id || processed.has(entry.id)) continue;
+      processed.add(entry.id);
+      newlyProcessedIds.push(entry.id);
+
+      const timestampMs = Number(entry.timestampMs || Date.parse(entry.readAt || '') || Date.now());
+      if (Date.now() - timestampMs > 7 * 24 * 60 * 60 * 1000) continue;
+      const item: NotificationItem = {
+        id: entry.id,
+        packageName: entry.packageName || '',
+        appName: entry.appName || 'Thông báo',
+        sender: entry.sender || '',
+        message: entry.message || entry.content || '',
+        timestamp: new Date(timestampMs).toISOString(),
+        readAloud: false,
+      };
+      if (!isWorkAssistantHistorySourceItem(item)) continue;
+
+      const suggestion = analyzeNotificationForProactivePrompt(
+        item,
+        customers,
+        settingsRef.current,
+        [...addedSuggestions, ...proactiveSuggestionsRef.current]
+      );
+      if (!suggestion) continue;
+      // Preserve the existing user setting that disables automatic bank-transfer
+      // order prompts; the raw notification remains in History either way.
+      if (suggestion.group === 'bank_transfer' && settingsRef.current.autoOrderFromBankEnabled === false) {
+        continue;
+      }
+
+      addedSuggestions.push(suggestion);
+      const inQuiet = isWithinProactiveQuietHours(settingsRef.current);
+      const voiceAllowed =
+        document.visibilityState === 'visible' &&
+        settingsRef.current.proactiveNotifVoiceEnabled !== false &&
+        settingsRef.current.assistantEnabled &&
+        !inQuiet;
+      if (voiceAllowed) {
+        workAssistantQueueRef.current.push(suggestion);
+      } else {
+        suggestion.status = 'deferred';
+        suggestion.deferReason = inQuiet
+          ? 'Đang trong giờ yên tĩnh — đã lưu trong Lịch sử trợ lý công việc.'
+          : 'Chưa thể mở phiên thoại — đã lưu trong Lịch sử trợ lý công việc.';
+      }
+    }
+
+    if (newlyProcessedIds.length) {
+      try {
+        localStorage.setItem('vl_work_assistant_processed_history_v1', JSON.stringify([...processed].slice(-3000)));
+      } catch {
+        // Keep in-memory dedupe if local storage is unavailable.
+      }
+    }
+    if (addedSuggestions.length) {
+      const nextList = [...addedSuggestions.reverse(), ...proactiveSuggestionsRef.current].slice(0, 120);
+      proactiveSuggestionsRef.current = nextList;
+      setProactiveSuggestions(nextList);
+      // Keep the visible action card aligned with the next item that will actually
+      // be spoken. When multiple History rows arrive together, do not show the newest
+      // row while the voice queue is asking about an older one.
+      const visibleSuggestion =
+        workAssistantQueueRef.current[0] || addedSuggestions[addedSuggestions.length - 1];
+      setActiveProactiveBanner(visibleSuggestion);
+      if (workAssistantQueueRef.current.length) startNextWorkAssistantPrompt();
+    }
+  }, [
+    appReady,
+    notificationLogs,
+    customers,
+    settings.proactiveNotifAssistantEnabled,
+    settings.proactiveNotifVoiceEnabled,
+    settings.assistantEnabled,
+    settings.proactiveQuietHoursEnabled,
+    settings.proactiveQuietStartHour,
+    settings.proactiveQuietEndHour,
+    settings.proactiveNotifGroups,
+  ]);
+
+  // Preserve the existing customer-inquiry feature as a passive History consumer.
+  // It records useful inquiries and an assistant chat note, but never speaks, shows
+  // a deposit/order bubble, or opens the microphone. NotificationReaderService stays
+  // strictly read-only; deposit confirmation remains in the separate Work Assistant flow.
+  useEffect(() => {
+    if (!appReady) return;
+    if (!workAssistantHistoryInquiryHydratedRef.current) {
+      workAssistantHistoryInquiryHydratedRef.current = true;
+      try {
+        const raw = localStorage.getItem('vl_customer_inquiry_history_processed_v1');
+        const ids = raw ? JSON.parse(raw) : [];
+        workAssistantHistoryInquiryProcessedRef.current = new Set(
+          Array.isArray(ids) ? ids.filter((id) => typeof id === 'string') : []
+        );
+      } catch {
+        workAssistantHistoryInquiryProcessedRef.current = new Set();
+      }
+    }
+
+    const processed = workAssistantHistoryInquiryProcessedRef.current;
+    const newAssistantNotes: ChatMessage[] = [];
+    for (const entry of [...notificationLogs].reverse()) {
+      if (!entry.id || processed.has(entry.id)) continue;
+      processed.add(entry.id);
+      const timestampMs = Number(entry.timestampMs || Date.now());
+      if (Date.now() - timestampMs > 7 * 24 * 60 * 60 * 1000) continue;
+      const message = entry.message || entry.content || '';
+      const inquiry = detectCustomerInquiry({
+        sender: entry.sender || '',
+        message,
+        appName: entry.appName || '',
+        packageName: entry.packageName,
+      });
+      if (!inquiry) continue;
+      const record = recordCustomerInquiry({
+        sender: entry.sender || '',
+        appName: entry.appName || '',
+        packageName: entry.packageName,
+        message,
+        detectedProduct: inquiry.detectedProduct,
+      });
+      newAssistantNotes.push({
+        id: `msg-${record.id}-inq-alert`,
+        role: 'assistant',
+        text: inquiry.followUpPrompt,
+        timestamp: record.receivedAt,
+        actionSummary: `Khách hỏi giá: ${inquiry.detectedProduct}`,
+      });
+    }
+
+    try {
+      localStorage.setItem(
+        'vl_customer_inquiry_history_processed_v1',
+        JSON.stringify([...processed].slice(-3000))
+      );
+    } catch {
+      // Keep the in-memory dedupe set if local storage is unavailable.
+    }
+    if (newAssistantNotes.length) {
+      setMessages((prev) => {
+        const ids = new Set(prev.map((message) => message.id));
+        return [...prev, ...newAssistantNotes.filter((message) => !ids.has(message.id))];
+      });
+    }
+  }, [appReady, notificationLogs]);
+
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') startNextWorkAssistantPrompt();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, []);
   const handleClearProactiveSuggestions = () => {
+    workAssistantQueueRef.current = [];
+    const active = workAssistantActiveSuggestionRef.current;
+    if (active) {
+      finishWorkAssistantSession(active.id);
+    } else {
+      void nativeSetWorkAssistantAudioState(false).finally(() => {
+        audioTaskManager.resumeNotificationReading();
+      });
+    }
     proactiveSuggestionsRef.current = [];
     setProactiveSuggestions([]);
     setActiveProactiveBanner(null);
+    setViewingProactiveOriginal(null);
     showFloatingToast({
       severity: 'info',
-      message: 'Đã dọn danh sách gợi ý thông báo.',
+      message: 'Đã dọn danh sách gợi ý trợ lý công việc.',
     });
   };
 
+  useEffect(() => {
+    const workAssistantDisabled =
+      settings.proactiveNotifAssistantEnabled === false ||
+      settings.proactiveNotifVoiceEnabled === false ||
+      settings.assistantEnabled === false;
+    if (!workAssistantDisabled) return;
+    workAssistantQueueRef.current = [];
+    const active = workAssistantActiveSuggestionRef.current;
+    if (active) {
+      handleDeferProactiveSuggestion(active.id);
+    } else {
+      void nativeSetWorkAssistantAudioState(false).finally(() => {
+        audioTaskManager.resumeNotificationReading();
+      });
+    }
+  }, [settings.proactiveNotifAssistantEnabled, settings.proactiveNotifVoiceEnabled, settings.assistantEnabled]);
+
+  /**
+   * NOTIFY_READ_ONLY: persist the incoming item, add it to the notification list,
+   * optionally read its raw content once, and return. This function deliberately
+   * contains no deposit detector, order modal, work prompt, or microphone trigger.
+   */
   const handleIncomingNotification = (
     item: NotificationItem,
-    opts?: { skipJsTts?: boolean; logLine?: string }
+    opts?: { skipJsTts?: boolean; allowTts?: boolean; logLine?: string }
   ) => {
     upsertNotificationHistoryLog(item, { logLine: opts?.logLine });
+
+    const alreadyReadByNative = Boolean(opts?.skipJsTts);
+    const readMode: NotificationReadMode = settingsRef.current.notificationReadMode || 'selected';
+    const isSelectedApp = () => {
+      if (!item.packageName) return true;
+      const found = apps.find((a) => a.packageName === item.packageName);
+      return found ? Boolean(found.selected) : true;
+    };
+    const isImportantNotif = () => {
+      const combined = stripAccentsLower(`${item.appName} ${item.sender} ${item.message}`);
+      return /(bank|vcb|mb|techcombank|acb|bidv|vietin|tpbank|vpbank|momo|zalopay|chuyen khoan|bien dong so du|cuoc goi nho|missed call|\+\s*\d)/.test(combined);
+    };
+    const shouldSpeak =
+      !alreadyReadByNative &&
+      opts?.allowTts !== false &&
+      settingsRef.current.notificationReadingEnabled !== false &&
+      readMode !== 'off' &&
+      (readMode === 'all' ||
+        (readMode === 'selected' && isSelectedApp()) ||
+        (readMode === 'important' && isImportantNotif()));
+
+    setNotifications((prev) => {
+      const exists = prev.some((n) => n.id === item.id);
+      if (exists) return prev;
+      return [{ ...item, readAloud: alreadyReadByNative || shouldSpeak }, ...prev].slice(0, 500);
+    });
+
     const capsuleMessage = [item.sender, item.message].filter(Boolean).join(': ');
     showFloatingToast({
       severity: 'info',
@@ -3792,192 +4312,16 @@ export default function App() {
       details: capsuleMessage || 'Có thông báo mới.',
     });
 
-    const proactiveCandidate = analyzeNotificationForProactivePrompt(
-      item,
-      customers,
-      settingsRef.current,
-      proactiveSuggestionsRef.current
-    );
-    let proactiveSpokenHandled = false;
-    if (proactiveCandidate) {
-      const audioSnap = audioTaskManager.getSnapshot();
-      const inQuiet = isWithinProactiveQuietHours(settingsRef.current);
-      const canVoiceNow =
-        document.visibilityState === 'visible' &&
-        settingsRef.current.proactiveNotifVoiceEnabled !== false &&
-        settingsRef.current.assistantEnabled &&
-        !inQuiet &&
-        !audioSnap.notificationPaused;
-
-      let initialStatus: ProactiveNotifSuggestion['status'] = canVoiceNow
-        ? 'pending'
-        : 'deferred';
-      let deferReason: string | undefined = !canVoiceNow
-        ? inQuiet
-          ? 'Đang trong giờ yên tĩnh — đã lưu gợi ý chờ.'
-          : settingsRef.current.proactiveNotifVoiceEnabled === false
-            ? 'Giọng nói trợ lý chủ động đang tắt — chỉ hiện bong bóng.'
-            : !settingsRef.current.assistantEnabled
-              ? 'Giọng nói trợ lý đang tắt — đã lưu gợi ý chờ.'
-              : audioSnap.notificationPaused
-              ? 'Đọc thông báo đang tạm dừng — đã lưu gợi ý chờ.'
-              : 'Ứng dụng khác đang dùng âm thanh — đã lưu gợi ý chờ.'
-        : undefined;
-      let spokenAt: string | undefined;
-
-      if (canVoiceNow) {
-        const dispatchStatus = audioTaskManager.enqueueOrSpeakNotification({
-          id: `${item.id}-proactive`,
-          signature: `proactive:${proactiveCandidate.fingerprint}`.slice(0, 140),
-          text: proactiveCandidate.speechPrompt,
-          speakFn: () => {
-            speakVietnamese(proactiveCandidate.speechPrompt, {
-              volume: settingsRef.current.assistantVolume,
-              persona: settingsRef.current.voicePersona,
-              enabled: settingsRef.current.assistantEnabled,
-              interrupt: false,
-              channel: 'notification',
-              onEnd: () => beginProactiveVoiceReply(proactiveCandidate),
-            });
-          },
-        });
-        if (dispatchStatus === 'spoken' || dispatchStatus === 'queued') {
-          proactiveSpokenHandled = true;
-          spokenAt = new Date().toISOString();
-        } else {
-          initialStatus = 'deferred';
-          deferReason = 'Tạm hoãn phát âm do trùng hoặc bận — đã lưu gợi ý chờ.';
-        }
-      }
-
-      const savedSuggestion: ProactiveNotifSuggestion = {
-        ...proactiveCandidate,
-        status: initialStatus,
-        deferReason,
-        spokenAt,
-      };
-      const nextList = [savedSuggestion, ...proactiveSuggestionsRef.current].slice(0, 120);
-      proactiveSuggestionsRef.current = nextList;
-      setProactiveSuggestions(nextList);
-      if (settingsRef.current.assistantEnabled && settingsRef.current.proactiveNotifVoiceEnabled !== false && !inQuiet) {
-        setActiveProactiveVoiceSuggestion(savedSuggestion);
-      }
-      if (!inQuiet) {
-        setActiveProactiveBanner(savedSuggestion);
-      }
-    }
-
-    const readMode: NotificationReadMode = settings.notificationReadMode || 'selected';
-    const isImportantNotif = () => {
-      const combined = stripAccentsLower(`${item.appName} ${item.sender} ${item.message}`);
-      return (
-        /(bank|vcb|mb|techcombank|acb|bidv|vietin|tpbank|vpbank|momo|zalopay|chuyen khoan|bien dong so du|cuoc goi nho|missed call|\+\s*\d)/.test(
-          combined
-        )
-      );
-    };
-    const isSelectedApp = () => {
-      if (!item.packageName) return true;
-      const found = apps.find((a) => a.packageName === item.packageName);
-      return found ? Boolean(found.selected) : true;
-    };
-    const proactiveSilentMode = Boolean(
-      proactiveCandidate && (
-        settings.proactiveNotifVoiceEnabled === false ||
-        isWithinProactiveQuietHours(settings)
-      )
-    );
-    const shouldSpeak =
-      !opts?.skipJsTts &&
-      !proactiveSilentMode &&
-      settings.notificationReadingEnabled !== false &&
-      readMode !== 'off' &&
-      (readMode === 'all' ||
-        (readMode === 'selected' && isSelectedApp()) ||
-        (readMode === 'important' && isImportantNotif()));
-
-    const queueNotificationSpeech = (speechText: string) => {
-      if (!shouldSpeak || proactiveSpokenHandled) return;
-      const signature = stripAccentsLower(`${item.packageName || item.appName}|${item.sender}|${item.message}`).slice(
-        0,
-        140
-      );
-      audioTaskManager.enqueueOrSpeakNotification({
-        id: item.id,
-        signature,
-        text: speechText,
-        speakFn: () => {
-          speakVietnamese(speechText, {
-            volume: settingsRef.current.assistantVolume,
-            persona: settingsRef.current.voicePersona,
-            enabled: settingsRef.current.notificationReadingEnabled !== false,
-            interrupt: false,
-            channel: 'notification',
-          });
-        },
-      });
-    };
-
-    if (settings.autoOrderFromBankEnabled !== false) {
-      const parsed = parseIncomingTransferNotification(item, customers);
-      if (parsed) {
-        setNotifications((prev) => [{ ...item, readAloud: shouldSpeak }, ...prev]);
-        setIncomingTransferAlert(parsed);
-        setShowExistingOrderPicker(false);
-        const amountSpeech = formatVNMoneySpeech(parsed.amount);
-        queueNotificationSpeech(
-          parsed.source === 'bank'
-            ? `${parsed.customerName} vừa chuyển khoản ${amountSpeech}`
-            : `${parsed.customerName} vừa nhắn Zalo báo cọc ${amountSpeech}`
-        );
-        return;
-      }
-    }
-
-    setNotifications((prev) => [{ ...item, readAloud: shouldSpeak }, ...prev]);
-    const inquiry = detectCustomerInquiry({
-      sender: item.sender,
-      message: item.message,
-      appName: item.appName,
-      packageName: item.packageName,
-    });
-    if (inquiry) {
-      recordCustomerInquiry({
-        sender: item.sender,
-        appName: item.appName,
-        packageName: item.packageName,
-        message: item.message,
-        detectedProduct: inquiry.detectedProduct,
-      });
-      setMessages((prev) => [
-        ...prev,
-        {
-          id: `msg-${Date.now()}-inq-alert`,
-          role: 'assistant',
-          text: inquiry.followUpPrompt,
-          timestamp: new Date().toISOString(),
-          actionSummary: `Khách hỏi giá: ${inquiry.detectedProduct}`,
-        },
-      ]);
-    }
-    const fullSpokenNotif = inquiry
-      ? `Thông báo từ ${item.appName}. ${item.sender}: ${item.message}. ${inquiry.followUpPrompt}`
-      : `Thông báo từ ${item.appName}. ${item.sender}: ${item.message}`;
-    queueNotificationSpeech(fullSpokenNotif);
-    // When native TTS already spoke the raw incoming notification on Android, follow up sequentially with the inquiry prompt
-    if (inquiry && opts?.skipJsTts && !proactiveSpokenHandled && settingsRef.current.assistantEnabled && settingsRef.current.assistantReadAloud) {
-      speakVietnamese(inquiry.followUpPrompt, {
-        volume: settingsRef.current.assistantVolume,
-        persona: settingsRef.current.voicePersona,
-        enabled: true,
-        interrupt: false,
-        channel: 'notification',
-      });
-    }
+    if (!shouldSpeak) return;
+    enqueueReadOnlyNotificationSpeech(item.id, item.appName, item.sender, item.message);
   };
   handleIncomingNotificationRef.current = handleIncomingNotification;
 
   const handleReplayLastNotificationTenTimes = async () => {
+    if (workAssistantActiveRef.current) {
+      showFloatingToast({ severity: 'info', message: 'Đang chờ xác nhận của Trợ lý công việc. Đọc lại thông báo sẽ tiếp tục sau phiên này.' });
+      return;
+    }
     const latest = notifications[0];
     const fallbackText = latest
       ? `Thông báo từ ${latest.appName}. ${latest.sender}: ${latest.message}`
@@ -4915,14 +5259,16 @@ export default function App() {
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2.5">
                 <Icon3D
-                  name={incomingTransferAlert.source === 'zalo' ? 'zalo' : 'bank'}
+                  name={incomingTransferAlert.source === 'bank' ? 'bank' : incomingTransferAlert.source === 'messenger' ? 'notifications' : 'zalo'}
                   size={36}
                 />
                 <div>
                   <p className="text-xs font-extrabold uppercase text-emerald-700 dark:text-emerald-300">
                     {incomingTransferAlert.source === 'bank'
                       ? 'Biến động tiền vào Ngân hàng'
-                      : 'Tin nhắn Zalo đặt cọc'}
+                      : incomingTransferAlert.source === 'messenger'
+                        ? 'Tin nhắn Messenger đặt cọc'
+                        : 'Tin nhắn Zalo đặt cọc'}
                   </p>
                   <p className="text-base font-extrabold">
                     {incomingTransferAlert.customerName} —{' '}
@@ -4933,8 +5279,12 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => {
+                  const workId = incomingTransferWorkSuggestionId;
                   setIncomingTransferAlert(null);
+                  setIncomingTransferWorkSuggestionId(null);
                   setShowExistingOrderPicker(false);
+                  workAssistantActionModalRef.current = false;
+                  if (workId) handleDismissProactiveSuggestion(workId);
                 }}
                 aria-label="Đóng thông báo chuyển khoản"
                 className="btn-glass-secondary min-h-[34px] px-2.5 text-xs font-bold flex items-center gap-1 cursor-pointer"
@@ -4952,6 +5302,17 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => {
+                  const workId = incomingTransferWorkSuggestionId;
+                  if (workId) {
+                    const suggestion = proactiveSuggestionsRef.current.find((item) => item.id === workId);
+                    setIncomingTransferAlert(null);
+                    setIncomingTransferWorkSuggestionId(null);
+                    setShowExistingOrderPicker(false);
+                    workAssistantActionModalRef.current = false;
+                    if (suggestion) handleCreateOrderFromProactiveSuggestion(suggestion);
+                    else handleDismissProactiveSuggestion(workId);
+                    return;
+                  }
                   const alertData = incomingTransferAlert;
                   setIncomingTransferAlert(null);
                   setShowExistingOrderPicker(false);
@@ -4986,8 +5347,12 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => {
+                  const workId = incomingTransferWorkSuggestionId;
                   setIncomingTransferAlert(null);
+                  setIncomingTransferWorkSuggestionId(null);
                   setShowExistingOrderPicker(false);
+                  workAssistantActionModalRef.current = false;
+                  if (workId) handleDeferProactiveSuggestion(workId);
                 }}
                 className="btn-glass-secondary min-h-[42px] px-3 text-xs font-bold cursor-pointer"
               >
@@ -5003,7 +5368,7 @@ export default function App() {
                     key={ord.id}
                     type="button"
                     onClick={() =>
-                      handleApplyDepositToExistingOrder(ord.id, incomingTransferAlert)
+                      handleApplyDepositToExistingOrder(ord.id, incomingTransferAlert, incomingTransferWorkSuggestionId)
                     }
                     className="w-full app-card-muted p-2.5 text-left text-xs flex items-center justify-between gap-2 hover:bg-white/45 cursor-pointer"
                   >
@@ -5045,7 +5410,7 @@ export default function App() {
               </div>
               <button
                 type="button"
-                onClick={() => setActiveProactiveBanner(null)}
+                onClick={() => handleDismissProactiveSuggestion(activeProactiveBanner.id)}
                 aria-label="Đóng thông báo gợi ý"
                 className="btn-glass-secondary w-8 h-8 flex items-center justify-center shrink-0 cursor-pointer"
               >
@@ -5060,12 +5425,30 @@ export default function App() {
             <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
-                onClick={() => handleCreateOrderFromProactiveSuggestion(activeProactiveBanner)}
+                onClick={() => {
+                  if (activeProactiveBanner.group === 'delivery_warranty') {
+                    handleSaveCustomerReminderFromSuggestion(activeProactiveBanner);
+                  } else if (activeProactiveBanner.group === 'customer_inquiry') {
+                    setViewingProactiveOriginal(activeProactiveBanner);
+                    finishWorkAssistantSession(activeProactiveBanner.id);
+                  } else {
+                    handleCreateOrderFromProactiveSuggestion(activeProactiveBanner);
+                  }
+                }}
                 className="btn-glass-3d min-h-[38px] px-3 text-xs font-extrabold flex items-center gap-1 cursor-pointer"
               >
                 <ShoppingBag className="w-3.5 h-3.5" />
-                <span>{activeProactiveBanner.possibleDuplicate ? 'Giao dịch mới · Tạo đơn' : 'Tạo đơn hàng ngay'}</span>
+                <span>{activeProactiveBanner.group === 'delivery_warranty' ? 'Lưu nhắc nhở' : activeProactiveBanner.group === 'customer_inquiry' ? 'Xem tin nhắn gốc' : activeProactiveBanner.possibleDuplicate ? 'Giao dịch mới · Tạo đơn' : 'Tạo đơn hàng ngay'}</span>
               </button>
+              {(activeProactiveBanner.group === 'bank_transfer' || activeProactiveBanner.group === 'deposit_debt') && Number(activeProactiveBanner.extracted.amount || 0) > 0 && (
+                <button
+                  type="button"
+                  onClick={() => handleOpenExistingOrderPickerFromSuggestion(activeProactiveBanner)}
+                  className="btn-glass-secondary min-h-[38px] px-2.5 text-xs font-bold cursor-pointer"
+                >
+                  Đã có đơn · Ghi cọc vào đơn cũ
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => handleSaveCustomerReminderFromSuggestion(activeProactiveBanner)}
@@ -5089,6 +5472,13 @@ export default function App() {
                 className="btn-glass-secondary min-h-[38px] px-2.5 text-xs font-bold flex items-center gap-1 cursor-pointer"
               >
                 <Volume2 className="w-3.5 h-3.5 text-sky-600 dark:text-sky-300" />
+              </button>
+              <button
+                type="button"
+                onClick={() => handleDismissProactiveSuggestion(activeProactiveBanner.id)}
+                className="btn-glass-secondary min-h-[38px] px-3 text-xs font-extrabold cursor-pointer"
+              >
+                Không
               </button>
               <button
                 type="button"
@@ -5484,6 +5874,10 @@ export default function App() {
         onMicDenied={() => reportAppError('mic_permission')}
         triggerWakeTestSignal={wakeTestSignal}
         triggerWakeRemainder={wakeTestRemainder}
+        triggerWakeWindowMs={wakeTestWindowMs}
+        cancelWakeWindowSignal={wakeWindowCancelSignal}
+        onTriggerWakeWindowCommand={handleWorkAssistantListenWindowCommand}
+        onTriggerWakeWindowFinished={handleWorkAssistantListenWindowEnded}
         hideBubbleVisual={isNativeAndroid() && nativeBubbleOverlayActive}
       />
 

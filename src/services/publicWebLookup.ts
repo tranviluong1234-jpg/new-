@@ -118,17 +118,17 @@ function savePublicLookupCache(entry: PublicLookupCacheEntry): void {
 
 export async function fetchPublicText(
   url: string,
-  options?: { timeoutMs?: number; accept?: string; preferNativeOnAndroid?: boolean; cacheTtlMs?: number }
+  options?: { timeoutMs?: number; accept?: string; preferNativeOnAndroid?: boolean; cacheTtlMs?: number; bypassCache?: boolean }
 ): Promise<{ ok: boolean; status: number; body: string; finalUrl: string; error?: string; fromCache?: boolean; cachedAt?: number }> {
   const timeoutMs = options?.timeoutMs ?? DEFAULT_LOOKUP_TIMEOUT_MS;
   const preferNative = options?.preferNativeOnAndroid !== false && isNativeAndroid();
-  const cached = readPublicLookupCache(url, options?.cacheTtlMs ?? PUBLIC_LOOKUP_CACHE_TTL_MS);
-  if (typeof navigator !== 'undefined' && !navigator.onLine && cached) {
+  const cached = options?.bypassCache ? null : readPublicLookupCache(url, options?.cacheTtlMs ?? PUBLIC_LOOKUP_CACHE_TTL_MS);
+  if (!options?.bypassCache && typeof navigator !== 'undefined' && !navigator.onLine && cached) {
     return { ok: true, status: 200, body: cached.body, finalUrl: cached.finalUrl || url, fromCache: true, cachedAt: cached.savedAt };
   }
 
   if (preferNative) {
-    const nativeRes = await nativeFetchPublicWebUrl(url, timeoutMs);
+    const nativeRes = await nativeFetchPublicWebUrl(url, timeoutMs, Boolean(options?.bypassCache));
     if (nativeRes.ok && nativeRes.body) {
       savePublicLookupCache({ url, body: nativeRes.body, finalUrl: nativeRes.finalUrl || url, savedAt: Date.now() });
       return {
@@ -136,6 +136,15 @@ export async function fetchPublicText(
         status: nativeRes.status,
         body: nativeRes.body,
         finalUrl: nativeRes.finalUrl,
+      };
+    }
+    if (options?.bypassCache) {
+      return {
+        ok: false,
+        status: nativeRes.status || 0,
+        body: nativeRes.body || '',
+        finalUrl: nativeRes.finalUrl || url,
+        error: nativeRes.error || (nativeRes.status ? `HTTP ${nativeRes.status}` : 'Native HTTP không trả dữ liệu trực tiếp.'),
       };
     }
   }
@@ -146,6 +155,7 @@ export async function fetchPublicText(
     const res = await fetch(url, {
       method: 'GET',
       headers: options?.accept ? { Accept: options.accept } : undefined,
+      cache: options?.bypassCache ? 'no-store' : 'default',
       signal: controller.signal,
     });
     const body = await res.text();
@@ -158,7 +168,7 @@ export async function fetchPublicText(
         finalUrl: res.url || url,
       };
     }
-    if (res.status >= 500 && cached) {
+    if (!options?.bypassCache && res.status >= 500 && cached) {
       return {
         ok: true,
         status: 200,
@@ -189,7 +199,7 @@ export async function fetchPublicText(
         };
       }
     }
-    if (cached) {
+    if (!options?.bypassCache && cached) {
       return {
         ok: true,
         status: 200,
@@ -214,19 +224,20 @@ export async function fetchPublicText(
 
 export async function fetchPublicJsonWithMeta<T>(
   url: string,
-  options?: { timeoutMs?: number; preferNativeOnAndroid?: boolean; cacheTtlMs?: number }
-): Promise<{ data: T | null; fromCache: boolean; cachedAt?: number; error?: string }> {
+  options?: { timeoutMs?: number; preferNativeOnAndroid?: boolean; cacheTtlMs?: number; bypassCache?: boolean }
+): Promise<{ data: T | null; fromCache: boolean; cachedAt?: number; status?: number; error?: string }> {
   const res = await fetchPublicText(url, {
     timeoutMs: options?.timeoutMs ?? DEFAULT_LOOKUP_TIMEOUT_MS,
     accept: 'application/json, text/plain, */*',
     preferNativeOnAndroid: options?.preferNativeOnAndroid ?? false,
     cacheTtlMs: options?.cacheTtlMs,
+    bypassCache: options?.bypassCache,
   });
-  if (!res.ok || !res.body) return { data: null, fromCache: false, error: res.error || 'Nguồn không trả dữ liệu.' };
+  if (!res.ok || !res.body) return { data: null, fromCache: false, status: res.status, error: res.error || 'Nguồn không trả dữ liệu.' };
   try {
-    return { data: JSON.parse(res.body) as T, fromCache: Boolean(res.fromCache), cachedAt: res.cachedAt, error: res.error };
+    return { data: JSON.parse(res.body) as T, fromCache: Boolean(res.fromCache), cachedAt: res.cachedAt, status: res.status, error: res.error };
   } catch {
-    return { data: null, fromCache: Boolean(res.fromCache), cachedAt: res.cachedAt, error: 'Dữ liệu JSON không hợp lệ.' };
+    return { data: null, fromCache: Boolean(res.fromCache), cachedAt: res.cachedAt, status: res.status, error: 'Dữ liệu JSON không hợp lệ.' };
   }
 }
 
@@ -1248,6 +1259,7 @@ export async function lookupPlacesPublic(
   googleMapsDirUrl: string;
   ttsSummary: string;
   fromCache?: boolean;
+  error?: string;
 }> {
   const query = rawQuery
     .replace(/^(?:tìm|gợi ý|cho\s+tôi\s+tìm)\s+/i, '')
@@ -1261,11 +1273,134 @@ export async function lookupPlacesPublic(
     ? `https://www.google.com/maps/dir/?api=1&origin=${userCoords.lat},${userCoords.lon}&destination=${encodedQ}`
     : `https://www.google.com/maps/dir/?api=1&destination=${encodedQ}`;
 
+  let cards: AssistantPlaceCard[] = [];
+
   const viewboxParam = userCoords
     ? `&viewbox=${(userCoords.lon - 0.08).toFixed(4)},${(userCoords.lat + 0.08).toFixed(4)},${(
         userCoords.lon + 0.08
       ).toFixed(4)},${(userCoords.lat - 0.08).toFixed(4)}`
     : '';
+
+  // Food discovery uses native HTTP on Android to avoid WebView CORS and
+  // User-Agent restrictions imposed by Overpass/Nominatim.
+  if (isFoodQuery && userCoords) {
+    const radiusMeters = 2500;
+    const amenityRegex = 'restaurant|fast_food|cafe|bar|pub|biergarten';
+    const overpassQuery = `[out:json][timeout:8];(node(around:${radiusMeters},${userCoords.lat},${userCoords.lon})["amenity"~"^(${amenityRegex})$"];way(around:${radiusMeters},${userCoords.lat},${userCoords.lon})["amenity"~"^(${amenityRegex})$"];);out center tags 80;`;
+    const overpassEndpoints = [
+      'https://overpass-api.de/api/interpreter',
+      'https://overpass.kumi.systems/api/interpreter',
+    ];
+    const lookupErrors: string[] = [];
+    let overpassElements: Array<{ type?: string; id?: number; lat?: number; lon?: number; center?: { lat?: number; lon?: number }; tags?: Record<string, string> }> = [];
+
+    const requestJson = async <T,>(url: string): Promise<{ data: T | null; error?: string }> => {
+      try {
+        if (isNativeAndroid()) {
+          const native = await nativeFetchPublicWebUrl(url, 10000);
+          if (!native.ok || !native.body) {
+            const detail = native.status >= 400
+              ? `Lỗi HTTP ${native.status}`
+              : (native.error || (native.status === 200 ? 'JSON rỗng' : 'Lỗi kết nối native'));
+            return { data: null, error: detail };
+          }
+          try { return { data: JSON.parse(native.body) as T }; }
+          catch { return { data: null, error: 'JSON rỗng hoặc không hợp lệ' }; }
+        }
+        const controller = new AbortController();
+        const timer = window.setTimeout(() => controller.abort(), 10000);
+        try {
+          const response = await fetch(url, { headers: { Accept: 'application/json' }, signal: controller.signal });
+          const body = await response.text();
+          if (!response.ok) return { data: null, error: `Lỗi HTTP ${response.status}` };
+          if (!body.trim()) return { data: null, error: 'JSON rỗng' };
+          try { return { data: JSON.parse(body) as T }; }
+          catch { return { data: null, error: 'JSON không hợp lệ' }; }
+        } finally { window.clearTimeout(timer); }
+      } catch (error) {
+        return { data: null, error: error instanceof Error && error.name === 'AbortError' ? 'Timeout sau 10 giây' : (error instanceof Error ? error.message : 'Lỗi kết nối') };
+      }
+    };
+
+    for (const endpoint of overpassEndpoints) {
+      const result = await requestJson<{ elements?: typeof overpassElements }>(`${endpoint}?data=${encodeURIComponent(overpassQuery)}`);
+      if (result.data?.elements?.length) {
+        overpassElements = result.data.elements;
+        break;
+      }
+      lookupErrors.push(`${new URL(endpoint).hostname}: ${result.error || 'không có kết quả'}`);
+    }
+
+    if (overpassElements.length > 0) {
+      const unique = new Map<string, { name: string; lat: number; lon: number; tags: Record<string, string> }>();
+      for (const element of overpassElements) {
+        const tags = element.tags || {};
+        const lat = Number(element.lat ?? element.center?.lat);
+        const lon = Number(element.lon ?? element.center?.lon);
+        if (!tags.name || !Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+        const key = `${lat.toFixed(6)},${lon.toFixed(6)}`;
+        if (!unique.has(key)) unique.set(key, { name: tags.name, lat, lon, tags });
+      }
+      cards = [...unique.values()]
+        .map((place) => ({ ...place, distance: computeDistanceKm(userCoords.lat, userCoords.lon, place.lat, place.lon) }))
+        .filter((place) => place.distance <= radiusMeters / 1000)
+        .sort((a, b) => a.distance - b.distance)
+        .slice(0, 15)
+        .map((place, idx) => {
+          const t = place.tags;
+          const address = [t['addr:housenumber'], t['addr:street'], t['addr:suburb'] || t['addr:district'], t['addr:city']].filter(Boolean).join(', ') || 'Địa chỉ chưa được OpenStreetMap cập nhật';
+          const dist = place.distance < 1 ? `${Math.round(place.distance * 1000)} m` : `${place.distance.toFixed(1)} km`;
+          return {
+            name: place.name,
+            status: `Cách ${dist} · Dữ liệu OpenStreetMap`,
+            address,
+            image: getPlaceCategoryImage(place.name, query, idx),
+            phone: t.phone || t['contact:phone'],
+            website: `https://www.google.com/maps/search/?api=1&query=${place.lat},${place.lon}`,
+            directionsQuery: `${place.lat},${place.lon}`,
+          };
+        });
+    }
+
+    // If both Overpass mirrors fail or return no named places, use Nominatim.
+    if (cards.length === 0) {
+      const west = (userCoords.lon - 0.035).toFixed(5);
+      const east = (userCoords.lon + 0.035).toFixed(5);
+      const north = (userCoords.lat + 0.027).toFixed(5);
+      const south = (userCoords.lat - 0.027).toFixed(5);
+      for (const nomQuery of ['quán ăn', 'nhà hàng']) {
+        const nominatimUrl = `https://nominatim.openstreetmap.org/search?format=jsonv2&addressdetails=1&extratags=1&limit=40&countrycodes=vn&viewbox=${west},${north},${east},${south}&bounded=1&q=${encodeURIComponent(nomQuery)}`;
+        const nom = await requestJson<Array<{ name?: string; display_name?: string; lat?: string; lon?: string; class?: string; type?: string; extratags?: Record<string, string> }>>(nominatimUrl);
+        if (Array.isArray(nom.data)) {
+          cards = nom.data
+            .filter((item) => {
+              const amenity = (item.extratags?.amenity || (item.class === 'amenity' ? item.type : '') || '').toLowerCase();
+              return ['restaurant', 'fast_food', 'cafe', 'bar', 'pub', 'biergarten'].includes(amenity);
+            })
+            .map((item) => ({ ...item, latNum: Number(item.lat), lonNum: Number(item.lon) }))
+            .filter((item) => Number.isFinite(item.latNum) && Number.isFinite(item.lonNum) && computeDistanceKm(userCoords.lat, userCoords.lon, item.latNum, item.lonNum) <= radiusMeters / 1000)
+            .sort((a, b) => computeDistanceKm(userCoords.lat, userCoords.lon, a.latNum, a.lonNum) - computeDistanceKm(userCoords.lat, userCoords.lon, b.latNum, b.lonNum))
+            .slice(0, 15)
+            .map((item, idx) => {
+              const name = (item.name || item.display_name?.split(',')[0] || '').trim();
+              const address = (item.display_name || '').split(',').slice(0, 4).map((part) => part.trim()).join(', ');
+              return { name, status: 'Dữ liệu OpenStreetMap', address: address || 'Địa chỉ chưa cập nhật', image: getPlaceCategoryImage(name, query, idx), phone: item.extratags?.['contact:phone'] || item.extratags?.phone, website: `https://www.google.com/maps/search/?api=1&query=${item.latNum},${item.lonNum}`, directionsQuery: `${item.latNum},${item.lonNum}` };
+            })
+            .filter((item) => item.name);
+        } else {
+          lookupErrors.push(`Nominatim (${nomQuery}): ${nom.error || 'JSON rỗng'}`);
+        }
+        if (cards.length > 0) break;
+        if (nomQuery === 'quán ăn') await new Promise((resolve) => window.setTimeout(resolve, 1100));
+      }
+    }
+
+    const error = cards.length === 0 ? (lookupErrors.join(' · ') || 'Không tìm thấy địa điểm có tọa độ trong bán kính 2,5 km') : undefined;
+    const ttsSummary = cards.length > 0
+      ? sanitizeTextForTts(`Tìm thấy ${cards.length} quán ăn gần vị trí GPS: ${cards.slice(0, 3).map((place) => place.name).join(', ')}.`, 240)
+      : `Chưa lấy được danh sách quán ăn. ${error || 'Không có kết quả phù hợp.'}`;
+    return { places: cards, googleMapsSearchUrl, googleMapsDirUrl, ttsSummary, error };
+  }
 
   const nomResponse = await fetchPublicJsonWithMeta<
     Array<{
@@ -1284,7 +1419,6 @@ export async function lookupPlacesPublic(
   );
   const nomRes = nomResponse.data;
   let usedCache = Boolean(nomResponse.fromCache);
-  let cards: AssistantPlaceCard[] = [];
 
   if (Array.isArray(nomRes) && nomRes.length > 0) {
     cards = nomRes
@@ -1408,5 +1542,6 @@ export async function lookupPlacesPublic(
     googleMapsDirUrl,
     ttsSummary,
     fromCache: usedCache,
+    error: cards.length === 0 ? (nomResponse.error || 'Không có kết quả phù hợp từ nguồn bản đồ.') : undefined,
   };
 }

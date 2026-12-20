@@ -172,7 +172,7 @@ export const TabHistory: React.FC<TabHistoryProps> = ({
                 Trợ lý chủ động phát hiện thông báo ({pendingCount} chờ xử lý)
               </h2>
               <p className="text-xs app-text-muted leading-relaxed">
-                Phân tích thông báo mới từ Zalo, Messenger, SMS, ACB để hỏi bằng giọng nói và gợi ý lên đơn hoặc lưu nhắc nhở — luôn chờ anh xác nhận.
+                Quét bản ghi Lịch sử từ Zalo, Messenger và ngân hàng để nhận diện cọc/chuyển khoản, khách hỏi giá, giao máy và bảo hành. Đọc thông báo thuần chỉ đọc rồi kết thúc; Trợ lý công việc xử lý riêng các gợi ý và hỏi xác nhận qua mic 10 giây — luôn chờ anh quyết định.
               </p>
             </div>
           </div>

@@ -1220,6 +1220,7 @@ export async function executeUnifiedAssistantTurn(params: {
   totalDebt: number;
   stockCount: number;
   customers: Array<Pick<Customer, 'name' | 'phone'>>;
+  voicePersona?: string;
 }): Promise<{
   ok: true;
   reply: string;
@@ -1255,6 +1256,7 @@ Nguyên tắc trả lời:
 1. Hiểu trọn vẹn câu dài, câu nhiều ý và ngữ cảnh hội thoại gần đây.
 2. Trả lời tự nhiên bằng tiếng Việt mạch lạc, đi thẳng vào trọng tâm để đọc thành tiếng nghe dễ chịu; không lặp lại câu hỏi của người dùng và KHÔNG thêm câu sáo rỗng "Anh cần gì nữa không?".
 3. Chỉ hỏi lại ngắn gọn 1 ý khi thật sự thiếu dữ liệu để thực hiện lệnh. Nếu không làm được hoặc thiếu quyền/dữ liệu thì nói trung thực.
+${params.voicePersona === 'funny_girl_offline' ? `4. Phong cách Nữ hài hước: nhanh, lanh lợi, tỉnh rụi, dí dỏm kiểu phim hài Hồng Kông nhưng không bắt chước diễn viên cụ thể, không châm chọc khách hàng. Với nhắc nợ, đơn hàng và cảnh báo mưa, phải giữ nguyên tuyệt đối tên khách, số tiền, ngày giờ, địa chỉ và mức độ cảnh báo; nêu dữ kiện chính xác trước, chỉ ví von nhẹ ở phần phụ. Không tự thêm số liệu, không biến dự báo thành cảnh báo chắc chắn.` : ''}
 
 CHỈ trả về 1 JSON object hợp lệ (không markdown) với các khóa:
 - "reply": câu trả lời tiếng Việt tự nhiên, đầy đủ ý.

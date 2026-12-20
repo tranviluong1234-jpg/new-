@@ -170,6 +170,26 @@ export interface AdaptiveVoiceDiagnosticsSnapshot {
   error?: string;
 }
 
+export interface ContactsWritePermissionResult {
+  granted: boolean;
+  readGranted?: boolean;
+  writeGranted?: boolean;
+  permissionDenied?: boolean;
+  errorCode?: string;
+  error?: string;
+}
+
+export interface NativeContactUpsertResult {
+  ok: boolean;
+  action?: 'created' | 'updated';
+  permissionDenied?: boolean;
+  errorCode?: string;
+  error?: string;
+  warning?: string;
+  addressSaved?: boolean;
+  rawContactId?: number;
+}
+
 export interface ViLuongBridgePlugin {
   syncWeatherWidgetApiKey?: (options: { apiKey: string }) => Promise<{ ok: boolean }>;
   getWeatherWidgetStyle?: () => Promise<{ ok: boolean; style?: number }>;
@@ -181,7 +201,8 @@ export interface ViLuongBridgePlugin {
   requestLocationPermission: () => Promise<{ granted: boolean; permanentlyDenied?: boolean }>;
   openAppSettings: () => Promise<{ opened: boolean }>;
   requestContactsAndSmsPermissions: () => Promise<{ granted: boolean }>;
-  upsertBusinessContact?: (options: { name: string; phone: string; address: string; androidContactId?: string }) => Promise<{ ok: boolean; action?: 'created' | 'updated'; permissionDenied?: boolean; error?: string; rawContactId?: number }>;
+  requestContactsWritePermission?: () => Promise<ContactsWritePermissionResult>;
+  upsertBusinessContact?: (options: { name: string; phone: string; address: string; androidContactId?: string }) => Promise<NativeContactUpsertResult>;
   pickContactPhone?: () => Promise<{
     picked: boolean;
     name?: string;
@@ -271,6 +292,8 @@ export interface ViLuongBridgePlugin {
     startIndex: number;
     volume: number;
   }) => Promise<{ ok: boolean; service?: string; error?: string }>;
+  canOpenYouTubeApp?: () => Promise<{ installed: boolean }>;
+  openYouTubeVideo?: (options: { videoId: string; positionSec?: number }) => Promise<{ ok: boolean; installed?: boolean; error?: string }>;
   controlNativeMusicPlayback?: (options: {
     action: 'play' | 'pause' | 'next' | 'previous' | 'stop' | 'seek' | 'volume';
     positionMs?: number;
@@ -381,6 +404,7 @@ export interface ViLuongBridgePlugin {
   testOfflineKws: () => Promise<OfflineKwsTestResult>;
   stopOfflineKwsTest: () => Promise<{ ok: boolean; stopping: boolean }>;
   setProactiveNotificationConfig: (options: { enabled: boolean; voiceEnabled: boolean; quietHoursEnabled: boolean; quietStartHour: number; quietEndHour: number }) => Promise<{ ok: boolean; enabled: boolean; voiceEnabled: boolean; quietHoursEnabled: boolean }>;
+  setWorkAssistantAudioState?: (options: { active: boolean }) => Promise<{ ok: boolean; active: boolean }>;
   getBluetoothStatus: () => Promise<{
     supported: boolean;
     enabled: boolean;
@@ -1785,6 +1809,21 @@ export function nativeDismissFloatingBubble(sessionId?: number): void {
   void ViLuongBridge.dismissFloatingBubble(sessionId != null ? { sessionId } : {}).catch(() => {});
 }
 
+export async function nativeSetWorkAssistantAudioState(active: boolean): Promise<boolean> {
+  if (!isNativeAndroid()) return true;
+  if (!ViLuongBridge?.setWorkAssistantAudioState) {
+    console.warn('[WORK_ASSISTANT_AUDIO_STATE] Native bridge method unavailable');
+    return false;
+  }
+  try {
+    const result = await ViLuongBridge.setWorkAssistantAudioState({ active });
+    return Boolean(result?.ok && result.active === active);
+  } catch (error) {
+    console.warn('[WORK_ASSISTANT_AUDIO_STATE] Native sync failed', error);
+    return false;
+  }
+}
+
 export async function nativeStopNotificationSpeechOnly(): Promise<void> {
   if (!isNativeAndroid() || !ViLuongBridge?.stopNotificationSpeechOnly) return;
   try {
@@ -2152,6 +2191,27 @@ export interface NativeMusicPlaybackSnapshot {
   error?: string;
 }
 
+
+export async function canOpenYouTubeApp(): Promise<boolean> {
+  if (!isNativeAndroid() || !ViLuongBridge?.canOpenYouTubeApp) return false;
+  try {
+    const result = await ViLuongBridge.canOpenYouTubeApp();
+    return Boolean(result?.installed);
+  } catch {
+    return false;
+  }
+}
+
+export async function openYouTubeVideoInApp(options: { videoId: string; positionSec?: number }): Promise<boolean> {
+  if (!isNativeAndroid() || !ViLuongBridge?.openYouTubeVideo) return false;
+  try {
+    const result = await ViLuongBridge.openYouTubeVideo(options);
+    return Boolean(result?.ok);
+  } catch {
+    return false;
+  }
+}
+
 export async function nativeStartMusicPlayback(options: {
   tracks: Array<{ id: string; title: string; artist: string; audioPreviewUrl: string; durationSec?: number }>;
   startIndex: number;
@@ -2429,8 +2489,29 @@ export function addAssistantBackgroundStateListener(
 
 
 
-export async function nativeUpsertBusinessContact(contact: { name: string; phone: string; address: string; androidContactId?: string }): Promise<{ ok: boolean; action?: 'created' | 'updated'; permissionDenied?: boolean; error?: string; rawContactId?: number } | null> {
-  if (!isNativeAndroid() || !ViLuongBridge?.upsertBusinessContact) return null;
-  try { return await ViLuongBridge.upsertBusinessContact({ name: contact.name.trim(), phone: contact.phone.replace(/[^\d+]/g, ''), address: contact.address.trim(), androidContactId: contact.androidContactId }); }
-  catch (error) { return { ok: false, error: error instanceof Error ? error.message : 'Không gọi được chức năng đồng bộ danh bạ.' }; }
+export async function nativeRequestContactsWritePermission(): Promise<ContactsWritePermissionResult> {
+  if (!isNativeAndroid() || !ViLuongBridge?.requestContactsWritePermission) {
+    return { granted: false, permissionDenied: true, errorCode: 'NATIVE_BRIDGE_UNAVAILABLE', error: 'Không tìm thấy cầu nối Android để xin quyền đọc/ghi danh bạ.' };
+  }
+  try {
+    return await ViLuongBridge.requestContactsWritePermission();
+  } catch (error) {
+    return { granted: false, permissionDenied: true, errorCode: 'PERMISSION_REQUEST_FAILED', error: error instanceof Error ? error.message : 'Không mở được yêu cầu quyền danh bạ.' };
+  }
+}
+
+export async function nativeUpsertBusinessContact(contact: { name: string; phone: string; address: string; androidContactId?: string }): Promise<NativeContactUpsertResult> {
+  if (!isNativeAndroid() || !ViLuongBridge?.upsertBusinessContact) {
+    return { ok: false, errorCode: 'NATIVE_BRIDGE_UNAVAILABLE', error: 'Không tìm thấy cầu nối Android để ghi danh bạ.' };
+  }
+  try {
+    return await ViLuongBridge.upsertBusinessContact({
+      name: contact.name.trim(),
+      phone: contact.phone.replace(/[^\d+]/g, ''),
+      address: contact.address.trim(),
+      androidContactId: contact.androidContactId,
+    });
+  } catch (error) {
+    return { ok: false, errorCode: 'NATIVE_BRIDGE_CALL_FAILED', error: error instanceof Error ? error.message : 'Không gọi được chức năng đồng bộ danh bạ.' };
+  }
 }

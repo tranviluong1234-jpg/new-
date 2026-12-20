@@ -36,7 +36,7 @@ interface TabCustomersProps {
   onDeleteOrder?: (orderId: string) => void;
   onSaveCustomer?: (customerId: string, patch: Pick<Customer, 'name' | 'phone' | 'address'>) => void;
   onDeleteCustomer?: (customerId: string) => void;
-  onSyncAllContacts?: () => Promise<{ added: number; updated: number; failed: number; skipped: number }>; 
+  onSyncAllContacts?: () => Promise<{ added: number; updated: number; failed: number; skipped: number; errors?: string[]; permissionDenied?: boolean }>; 
   onSpeakAction: (text: string) => void;
   onSyncCustomerCalendar: (
     customer: Customer,
@@ -126,6 +126,7 @@ export const TabCustomers: React.FC<TabCustomersProps> = ({
   const [customerEditError, setCustomerEditError] = useState('');
   const [contactSyncBusy, setContactSyncBusy] = useState(false);
   const [contactSyncSummary, setContactSyncSummary] = useState('');
+  const [contactSyncDetails, setContactSyncDetails] = useState<string[]>([]);
   const holdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const holdStartRef = useRef<{ x: number; y: number } | null>(null);
 
@@ -314,9 +315,22 @@ export const TabCustomers: React.FC<TabCustomersProps> = ({
           </div>
         </div>
         <button type="button" disabled={contactSyncBusy || customers.length === 0} onClick={async () => {
-          if (!onSyncAllContacts) return; setContactSyncBusy(true); setContactSyncSummary('');
-          try { const result = await onSyncAllContacts(); setContactSyncSummary(`Đồng bộ xong: thêm ${result.added}, cập nhật ${result.updated}, lỗi ${result.failed}, bỏ qua ${result.skipped}.`); }
-          finally { setContactSyncBusy(false); }
+          if (!onSyncAllContacts) return;
+          setContactSyncBusy(true);
+          setContactSyncSummary('');
+          setContactSyncDetails([]);
+          try {
+            const result = await onSyncAllContacts();
+            const prefix = result.permissionDenied ? 'Chưa đồng bộ được vì thiếu quyền danh bạ. ' : 'Đồng bộ hoàn tất. ';
+            setContactSyncSummary(`${prefix}Thêm ${result.added}, cập nhật ${result.updated}, lỗi ${result.failed}, bỏ qua ${result.skipped}.`);
+            setContactSyncDetails(result.errors || []);
+          } catch (error) {
+            const message = error instanceof Error ? error.message : String(error);
+            setContactSyncSummary(`Đồng bộ thất bại: ${message}`);
+            setContactSyncDetails([message]);
+          } finally {
+            setContactSyncBusy(false);
+          }
         }} className="shrink-0 min-h-[42px] px-3 rounded-xl btn-glass-3d text-xs font-extrabold">{contactSyncBusy ? 'Đang đồng bộ…' : 'Đồng bộ danh bạ'}</button>
         <div className="flex items-center gap-2 w-full sm:w-72">
           <Icon3D name="search" size={36} />
@@ -328,7 +342,13 @@ export const TabCustomers: React.FC<TabCustomersProps> = ({
             className="w-full min-h-[44px] px-4 text-sm app-input"
           />
         </div>
-        {contactSyncSummary && <p className="basis-full text-xs font-bold app-text-muted">{contactSyncSummary}</p>}
+        {contactSyncSummary && <div className="basis-full space-y-1.5" role="status" aria-live="polite">
+          <p className="text-xs font-bold app-text-muted">{contactSyncSummary}</p>
+          {contactSyncDetails.length > 0 && <ul className="max-h-36 overflow-y-auto space-y-1 rounded-xl border border-amber-300/40 bg-amber-50/50 dark:bg-amber-950/20 p-2 text-[11px] app-text-muted">
+            {contactSyncDetails.slice(0, 12).map((detail, index) => <li key={`${index}-${detail}`}>{detail}</li>)}
+            {contactSyncDetails.length > 12 && <li>… còn {contactSyncDetails.length - 12} chi tiết khác. Xem log VL_CONTACT_SYNC.</li>}
+          </ul>}
+        </div>}
       </div>
 
       <div className="flex items-center gap-2 overflow-x-auto pb-1 -mx-1 px-1 touch-pan-x" role="group" aria-label="Lọc nhóm khách hàng">
