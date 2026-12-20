@@ -388,6 +388,12 @@ export interface WeatherState {
   willRainSoon: boolean;
   summary: string;
   checkedAt: string;
+  /** Lỗi lấy dữ liệu thời tiết, nếu lần cập nhật gần nhất thất bại. */
+  error?: string;
+  /** Thời điểm nhận dữ liệu thời tiết trực tiếp từ nguồn. */
+  fetchedAt?: string;
+  /** Mã HTTP của lần gọi nguồn thời tiết gần nhất. */
+  requestStatus?: number;
   fromCache?: boolean;
   dataNote?: string;
   sourceName?: string;
