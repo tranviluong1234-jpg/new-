@@ -480,7 +480,9 @@ public final class NativeMusicPlaybackService extends Service {
         }
         try {
             if (playbackWifiLock != null && !playbackWifiLock.isHeld()) {
-                playbackWifiLock.acquire(6L * 60L * 60L * 1000L);
+                // WifiManager.WifiLock exposes acquire() without a timeout overload.
+                // The service explicitly releases this lock when playback pauses/stops.
+                playbackWifiLock.acquire();
                 Log.i(TAG, "WIFI_LOCK acquired for active network stream");
             }
         } catch (Exception error) {
