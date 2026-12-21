@@ -1415,7 +1415,6 @@ export const AssistantMiniBrowser = forwardRef<
   return (
     <section
       aria-label="Trình duyệt web và tìm kiếm đa sàn"
-      data-no-tab-swipe="true"
       onTouchStart={(e) => {
         swipeStartYRef.current = e.touches[0]?.clientY ?? null;
       }}

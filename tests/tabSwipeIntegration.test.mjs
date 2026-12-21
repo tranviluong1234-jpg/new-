@@ -24,9 +24,12 @@ test('native WebView does not asynchronously overwrite the touch target at ACTIO
   assert.match(native, /document\.addEventListener\('touchstart',function\(e\)/);
 });
 
-test('embedded browser keeps interactive and horizontally scrollable content protected', () => {
-  assert.match(native, /a,button,input,textarea,select,\[type=range\]/);
+test('embedded browser allows tab swipes over links while protecting controls and horizontal scrollers', () => {
+  assert.match(native, /input,textarea,select,\[type=range\]/);
+  assert.doesNotMatch(native, /closest\('a,button,input/);
   assert.match(native, /video,audio,iframe/);
   assert.match(native, /overflowX==='auto'\|\|st\.overflowX==='scroll'/);
-  assert.match(browser, /data-no-tab-swipe="true"/);
+  assert.doesNotMatch(browser, /<section[\s\S]{0,180}data-no-tab-swipe="true"/);
+  assert.match(native, /if \(absDx > absDy \* 1\.25f\)/);
+  assert.match(native, /document\.addEventListener\('touchmove',[\s\S]*?passive:false/);
 });

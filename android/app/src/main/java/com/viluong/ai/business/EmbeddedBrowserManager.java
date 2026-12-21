@@ -269,8 +269,18 @@ public final class EmbeddedBrowserManager {
                     final float dy = event.getY() - tabSwipeStartY;
                     if (!tabSwipeAxisDecided
                         && Math.max(Math.abs(dx), Math.abs(dy)) >= 10f) {
-                        tabSwipeAxisDecided = true;
-                        tabSwipeAxisLocked = Math.abs(dx) > Math.abs(dy) * 1.25f;
+                        final float absDx = Math.abs(dx);
+                        final float absDy = Math.abs(dy);
+                        // Do not lock an ambiguous diagonal movement. Wait until one
+                        // axis clearly wins so a slightly diagonal finger start cannot
+                        // permanently disable a later horizontal tab swipe.
+                        if (absDx > absDy * 1.25f) {
+                            tabSwipeAxisDecided = true;
+                            tabSwipeAxisLocked = true;
+                        } else if (absDy > absDx * 1.25f) {
+                            tabSwipeAxisDecided = true;
+                            tabSwipeAxisLocked = false;
+                        }
                     }
                     if (tabSwipeAxisLocked) {
                         final float segmentVelocity = Math.abs(event.getX() - tabSwipeLastX)
@@ -545,7 +555,7 @@ public final class EmbeddedBrowserManager {
                         inferPackageHint(url)
                     );
                 }
-                view.evaluateJavascript("(function(){if(window.__vlTabSwipeHooked)return;window.__vlTabSwipeHooked=true;window.__vlTabSwipeTarget=null;window.__vlTabSwipeBlocked=true;window.__vlCanSwipeTabs=function(dx){if(window.__vlTabSwipeBlocked||!window.__vlTabSwipeTarget)return false;var n=window.__vlTabSwipeTarget;while(n&&n!==document.documentElement){var st=window.getComputedStyle(n);if((st.overflowX==='auto'||st.overflowX==='scroll')&&n.scrollWidth>n.clientWidth+4)return false;n=n.parentElement;}return true;};document.addEventListener('touchstart',function(e){var n=e.target;var blocked=!!(n&&n.closest&&n.closest('a,button,input,textarea,select,[type=range],[role=button],[role=slider],[role=scrollbar],[contenteditable=true],video,audio,iframe,.carousel,[data-carousel],[data-no-tab-swipe=true],[data-horizontal-scroll=true]'));var p=n;while(!blocked&&p&&p!==document.documentElement){var st=window.getComputedStyle(p);if((st.overflowX==='auto'||st.overflowX==='scroll')&&p.scrollWidth>p.clientWidth+4)blocked=true;p=p.parentElement;}window.__vlTabSwipeTarget=e.target;window.__vlTabSwipeBlocked=blocked;},true);document.addEventListener('touchend',function(){setTimeout(function(){window.__vlTabSwipeTarget=null;window.__vlTabSwipeBlocked=true;},350);},true);document.addEventListener('touchcancel',function(){window.__vlTabSwipeTarget=null;window.__vlTabSwipeBlocked=true;},true);})();", null);
+                view.evaluateJavascript("(function(){if(window.__vlTabSwipeHooked)return;window.__vlTabSwipeHooked=true;window.__vlTabSwipeTarget=null;window.__vlTabSwipeBlocked=true;window.__vlTabSwipeStartX=0;window.__vlTabSwipeStartY=0;window.__vlTabSwipeMoved=false;window.__vlCanSwipeTabs=function(dx){if(window.__vlTabSwipeBlocked||!window.__vlTabSwipeTarget)return false;var n=window.__vlTabSwipeTarget;while(n&&n!==document.documentElement){var st=window.getComputedStyle(n);if((st.overflowX==='auto'||st.overflowX==='scroll')&&n.scrollWidth>n.clientWidth+4)return false;n=n.parentElement;}return true;};document.addEventListener('touchstart',function(e){var t=e.touches&&e.touches[0];if(!t)return;var n=e.target;var blocked=!!(n&&n.closest&&n.closest('input,textarea,select,[type=range],[role=slider],[role=scrollbar],[contenteditable=true],video,audio,iframe,.carousel,[data-carousel],[data-no-tab-swipe=true],[data-horizontal-scroll=true]'));var p=n;while(!blocked&&p&&p!==document.documentElement){var st=window.getComputedStyle(p);if((st.overflowX==='auto'||st.overflowX==='scroll')&&p.scrollWidth>p.clientWidth+4)blocked=true;p=p.parentElement;}window.__vlTabSwipeTarget=e.target;window.__vlTabSwipeBlocked=blocked;window.__vlTabSwipeStartX=t.clientX;window.__vlTabSwipeStartY=t.clientY;window.__vlTabSwipeMoved=false;},true);document.addEventListener('touchmove',function(e){if(window.__vlTabSwipeBlocked||!window.__vlTabSwipeTarget||!e.touches||!e.touches[0])return;var t=e.touches[0];var dx=t.clientX-window.__vlTabSwipeStartX;var dy=t.clientY-window.__vlTabSwipeStartY;if(Math.abs(dx)>=10&&Math.abs(dx)>Math.abs(dy)*1.25&&window.__vlCanSwipeTabs(dx)){window.__vlTabSwipeMoved=true;if(e.cancelable)e.preventDefault();e.stopPropagation();}}, {capture:true,passive:false});document.addEventListener('touchend',function(){setTimeout(function(){window.__vlTabSwipeTarget=null;window.__vlTabSwipeBlocked=true;window.__vlTabSwipeMoved=false;},350);},true);document.addEventListener('touchcancel',function(){window.__vlTabSwipeTarget=null;window.__vlTabSwipeBlocked=true;window.__vlTabSwipeMoved=false;},true);})();", null);
                 emitEvent("finished", url, currentTitle, 100, 0, null, null);
             }
 
