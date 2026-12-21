@@ -105,7 +105,7 @@ public class WeatherCalendarWidgetProvider extends AppWidgetProvider {
             v.setImageViewResource(R.id.widget_weather_icon,weatherIcon);
             v.setTextViewText(R.id.widget_reminder,reminder);
             v.setTextViewText(R.id.widget_style,STYLE_LABELS[Math.floorMod(style,STYLE_LABELS.length)]);
-            int[] bgs={R.drawable.widget_glass_classic,R.drawable.widget_glass_split,R.drawable.widget_glass_hero,R.drawable.widget_glass_clear,R.drawable.widget_glass_horizon};
+            int[] bgs={R.drawable.widget_glass_white,R.drawable.widget_glass_split,R.drawable.widget_glass_hero,R.drawable.widget_glass_clear,R.drawable.widget_glass_horizon};
             int background=bgs[Math.floorMod(style,5)];
             if(style==4){background=hour<11?R.drawable.widget_glass_horizon_morning:(hour<18?R.drawable.widget_glass_horizon_evening:R.drawable.widget_glass_horizon_night); if(!holiday.isEmpty()) background=R.drawable.widget_glass_horizon_evening;}
             v.setInt(R.id.widget_root,"setBackgroundResource",background);

@@ -880,12 +880,23 @@ export default function App() {
     const activeDebt = activeCustomerOrders.reduce((sum, order) =>
       sum + Math.max(0, Number(order.remainingAmount) || 0), 0);
     const stockUnits = inventory.reduce((sum, item) => sum + Math.max(0, Number(item.stock) || 0), 0);
-    void getBridge()?.updateBusinessHomeWidget?.({
+    const bridge = getBridge();
+    void bridge?.updateBusinessHomeWidget?.({
       orders: `${orders.length} đơn hàng`,
       debt: formatVND(activeDebt),
       stock: `${stockUnits} sản phẩm`,
       footer: `Cập nhật tự động · ${new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })}`,
     }).catch((error) => console.warn('[HomeWidget] Không thể đồng bộ dữ liệu kinh doanh:', error));
+
+    // The weather widget previously retained a manually cached customer reminder.
+    // Replace it from current live data every time orders/customers change, so a
+    // deleted customer can never remain displayed as owing money.
+    const debtReminder = activeDebt > 0
+      ? `Công nợ hiện tại: ${formatVND(activeDebt)}`
+      : 'Không có công nợ đang ghi nhận';
+    void bridge?.syncWeatherWidgetReminder?.({ text: debtReminder }).catch((error) =>
+      console.warn('[HomeWidget] Không thể đồng bộ nhắc công nợ:', error)
+    );
   }, [orders, customers, inventory]);
   useEffect(() => saveStorageSafe('vl_settings', settings), [settings]);
   useEffect(() => saveStorageSafe('vl_saved_bank', savedBank), [savedBank]);
