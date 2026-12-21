@@ -4616,7 +4616,7 @@ export default function App() {
         ref={bottomNavRef}
         style={{ position: 'fixed', left: 0, right: 0, bottom: 0 }}
         aria-hidden={keyboardOffset > 100}
-        className={`lg:hidden z-40 min-h-[78px] bg-white/80 text-slate-900 backdrop-blur-2xl border-t border-white/85 rounded-t-[24px] shadow-[0_-8px_32px_rgba(79,70,229,0.16),inset_0_1.5px_1px_rgba(255,255,255,0.9)] px-[2px] pt-[5px] pb-[max(5px,env(safe-area-inset-bottom))] transition-transform duration-150 overflow-visible ${
+        className={`app-bottom-nav lg:hidden z-40 min-h-[78px] border-t rounded-t-[24px] shadow-[0_-8px_32px_rgba(79,70,229,0.16),inset_0_1.5px_1px_rgba(255,255,255,0.9)] px-[2px] pt-[5px] pb-[max(5px,env(safe-area-inset-bottom))] transition-transform duration-150 overflow-visible ${
           keyboardOffset > 100 || (activeTab === 'web' && webNavHidden) ? 'translate-y-full pointer-events-none' : 'translate-y-0'
         }`}
       >
@@ -4639,7 +4639,7 @@ export default function App() {
                   key={tab.id}
                   type="button"
                   onClick={() => handleSelectTab(tab.id)}
-                  className={`${flexWeightClass} min-w-0 h-[70px] relative flex flex-col items-center justify-start pt-[6px] gap-[3px] px-[2px] rounded-2xl cursor-pointer transition-all duration-300 ${
+                  className={`app-bottom-tab-button app-bottom-tab-center ${active ? 'is-active' : ''} ${flexWeightClass} min-w-0 h-[70px] relative flex flex-col items-center justify-start pt-[6px] gap-[3px] px-[2px] rounded-2xl cursor-pointer transition-all duration-300 ${
                     active
                       ? 'bg-gradient-to-b from-purple-500/18 via-violet-500/12 to-fuchsia-400/18 border border-purple-400/75 shadow-[0_0_14px_rgba(126,34,206,0.34)]'
                       : 'border border-transparent hover:bg-white/40'
@@ -4663,8 +4663,8 @@ export default function App() {
                   <span
                     className={`text-[11px] leading-[1.06] tracking-[-0.03em] text-center whitespace-nowrap ${
                       active
-                        ? 'font-bold text-[#581c87]'
-                        : 'font-semibold text-slate-800'
+                        ? 'app-bottom-tab-label is-active font-bold'
+                        : 'app-bottom-tab-label font-semibold'
                     }`}
                   >
                     {tab.label}
@@ -4678,7 +4678,7 @@ export default function App() {
                 key={tab.id}
                 type="button"
                 onClick={() => handleSelectTab(tab.id)}
-                className={`${flexWeightClass} min-w-0 h-[70px] flex flex-col items-center justify-start pt-[6px] gap-[3px] px-[2px] rounded-2xl cursor-pointer transition-all duration-300 ${
+                className={`app-bottom-tab-button ${active ? 'is-active' : ''} ${flexWeightClass} min-w-0 h-[70px] flex flex-col items-center justify-start pt-[6px] gap-[3px] px-[2px] rounded-2xl cursor-pointer transition-all duration-300 ${
                   active
                     ? 'bg-gradient-to-b from-purple-500/20 via-violet-500/15 to-fuchsia-400/20 backdrop-blur-md border border-purple-400/80 shadow-[0_0_16px_rgba(126,34,206,0.42),inset_0_1px_1px_rgba(255,255,255,0.85)]'
                     : 'border border-transparent hover:bg-white/40'
@@ -4700,8 +4700,8 @@ export default function App() {
                 <span
                   className={`text-[11px] tracking-[-0.035em] leading-[1.06] text-center whitespace-normal break-words max-w-full ${
                     active
-                      ? 'font-bold text-[#581c87]'
-                      : 'font-semibold text-slate-800'
+                      ? 'app-bottom-tab-label is-active font-bold'
+                      : 'app-bottom-tab-label font-semibold'
                   }`}
                 >
                   {tab.label}
