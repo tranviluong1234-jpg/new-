@@ -479,6 +479,7 @@ export interface ViLuongBridgePlugin {
     fileName: string;
     base64: string;
     mimeType?: string;
+    relativePath?: string;
   }) => Promise<{ saved: boolean; path?: string; bytes?: number; cancelled?: boolean; error?: string }>;
   downloadDirectMediaUrl: (options: { url: string; fileName: string }) => Promise<{ started: boolean; downloadId?: number; fileName?: string; error?: string }>;
   openAppNotificationDetails: () => Promise<{ opened: boolean }>;
@@ -2412,6 +2413,7 @@ export async function nativeSaveBinaryFileToDevice(options: {
   fileName: string;
   base64: string;
   mimeType?: string;
+  relativePath?: string;
 }) {
   if (!isNativeAndroid() || !ViLuongBridge?.saveBinaryFileToDevice) {
     return { saved: false, error: 'Chưa kết nối cầu nối lưu file Android.' };

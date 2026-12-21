@@ -260,8 +260,10 @@ public final class EmbeddedBrowserManager {
                     tabSwipeAxisDecided = false;
                     tabSwipeAxisLocked = false;
                     tabSwipeDispatched = false;
-                    // Default-block cross-origin/embedded content until the page identifies a safe target.
-                    evaluateJavascript("window.__vlTabSwipeTarget=null;window.__vlTabSwipeBlocked=true", null);
+                    // Do not asynchronously reset the page's touch target here.
+                    // The document capture-phase touchstart handler records the real target;
+                    // a queued evaluateJavascript reset could otherwise run after it and
+                    // incorrectly block every otherwise-valid swipe.
                 } else if (action == MotionEvent.ACTION_MOVE && tabSwipeTracking && !tabSwipeDispatched) {
                     final float dx = event.getX() - tabSwipeStartX;
                     final float dy = event.getY() - tabSwipeStartY;

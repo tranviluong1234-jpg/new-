@@ -13,6 +13,7 @@ import {
 } from '../types/app';
 import { getGoogleAccessToken, saveGoogleAccessToken } from './googleAuth';
 import { ClassificationConfig } from './classificationStore';
+import { isNativeAndroid, nativeSaveBinaryFileToDevice } from '../utils/capacitorBridge';
 
 const DRIVE_FILES_API = 'https://www.googleapis.com/drive/v3/files';
 const DRIVE_UPLOAD_API = 'https://www.googleapis.com/upload/drive/v3/files';
@@ -233,35 +234,71 @@ export function serializeDatabaseToCsv(snapshot: LocalDatabaseSnapshot): string 
   return '\uFEFF' + lines.join('\r\n');
 }
 
-export function downloadLocalExport(format: 'json' | 'csv'): { fileName: string; snapshot: LocalDatabaseSnapshot } {
-  const snapshot = collectLocalDatabase();
-  const parts = formatBackupDateParts();
-  const fileName =
-    format === 'json'
-      ? parts.fileName
-      : `ViLuongBUSINESS backup ${parts.ddmmyyyy}.csv`;
-  const content = format === 'json' ? serializeDatabaseToJson(snapshot) : serializeDatabaseToCsv(snapshot);
-  const mimeType = format === 'json' ? 'application/json;charset=utf-8' : 'text/csv;charset=utf-8';
+async function blobToBase64Async(blob: Blob): Promise<string> {
+  // FileReader performs the binary-to-base64 conversion asynchronously. Building a
+  // huge binary string with TextEncoder + String.fromCharCode on the WebView main
+  // thread can freeze the whole UI (including the backup modal's Close button).
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(reader.error || new Error('Không thể đọc dữ liệu để lưu file.'));
+    reader.onabort = () => reject(new Error('Đã hủy quá trình chuẩn bị file.'));
+    reader.onload = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      const comma = result.indexOf(',');
+      if (comma < 0 || !result.slice(comma + 1)) {
+        reject(new Error('Dữ liệu file sau mã hóa đang trống.'));
+        return;
+      }
+      resolve(result.slice(comma + 1));
+    };
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function saveTextFileToDevice(fileName: string, content: string, mimeType: string, relativePath = 'ViLuongBUSINESS/Backup'):
+  Promise<{ saved: boolean; path?: string; error?: string }> {
+  if (isNativeAndroid()) {
+    try {
+      const base64 = await blobToBase64Async(new Blob([content], { type: mimeType }));
+      return await nativeSaveBinaryFileToDevice({ fileName, base64, mimeType, relativePath });
+    } catch (error) {
+      return {
+        saved: false,
+        error: error instanceof Error ? error.message : 'Không thể chuẩn bị dữ liệu để lưu file.',
+      };
+    }
+  }
 
   const blob = new Blob([content], { type: mimeType });
   const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = fileName;
-  a.click();
-  URL.revokeObjectURL(url);
+  const anchor = document.createElement('a');
+  try {
+    anchor.href = url;
+    anchor.download = fileName;
+    anchor.style.display = 'none';
+    document.body.appendChild(anchor);
+    anchor.click();
+    return { saved: true, path: fileName };
+  } finally {
+    anchor.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 15_000);
+  }
+}
 
+export async function downloadLocalExport(format: 'json' | 'csv'): Promise<{ fileName: string; snapshot: LocalDatabaseSnapshot }> {
+  const snapshot = collectLocalDatabase();
+  const parts = formatBackupDateParts();
+  const fileName = format === 'json' ? parts.fileName : `ViLuongBUSINESS backup ${parts.ddmmyyyy}.csv`;
+  const content = format === 'json' ? serializeDatabaseToJson(snapshot) : serializeDatabaseToCsv(snapshot);
+  const mimeType = format === 'json' ? 'application/json;charset=utf-8' : 'text/csv;charset=utf-8';
+  const result = await saveTextFileToDevice(fileName, content, mimeType);
+  if (!result.saved) throw new Error(result.error || `Không lưu được file ${format.toUpperCase()}.`);
   return { fileName, snapshot };
 }
 
-export function downloadBackupEntryToDisk(entry: LocalBackupFileEntry): void {
-  const blob = new Blob([entry.snapshotJson], { type: 'application/json;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = entry.fileName;
-  a.click();
-  URL.revokeObjectURL(url);
+export async function downloadBackupEntryToDisk(entry: LocalBackupFileEntry): Promise<void> {
+  const result = await saveTextFileToDevice(entry.fileName, entry.snapshotJson, 'application/json;charset=utf-8');
+  if (!result.saved) throw new Error(result.error || 'Không thể tải file sao lưu về thiết bị.');
 }
 
 /**
@@ -643,8 +680,8 @@ export async function runSmartBackup(options?: {
     }
   }
 
-  if (options?.triggerFileDownload) {
-    downloadBackupEntryToDisk(localRes.entry);
+  if (isNativeAndroid() || options?.triggerFileDownload) {
+    await downloadBackupEntryToDisk(localRes.entry);
   }
 
   return {

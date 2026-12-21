@@ -561,8 +561,8 @@ export default function App() {
   const [bottomBarHeight, setBottomBarHeight] = useState(86);
   const [keyboardOffset, setKeyboardOffset] = useState(0);
   const [keyboardOverlayOffset, setKeyboardOverlayOffset] = useState(0);
-  const [webNavHidden, setWebNavHidden] = useState(false);
-  const webNavIdleTimerRef = useRef<number | null>(null);
+  const [tabSwipeNavHidden, setTabSwipeNavHidden] = useState(false);
+  const tabSwipeNavTimerRef = useRef<number | null>(null);
   const [exitToastVisible, setExitToastVisible] = useState(false);
 
   const activeTabRef = useRef<TabId>(activeTab);
@@ -699,6 +699,7 @@ export default function App() {
     swipeTouchRef.current.locked = 'none';
     swipeTouchRef.current.target = null;
     document.documentElement.classList.remove('vl-tab-swipe-active');
+    setTabSwipeNavHidden(false);
     if (swipeRafRef.current !== null) {
       window.cancelAnimationFrame(swipeRafRef.current);
       swipeRafRef.current = null;
@@ -791,6 +792,7 @@ export default function App() {
           return;
         }
         s.locked = 'x';
+        setTabSwipeNavHidden(true);
         document.documentElement.classList.add('vl-tab-swipe-active');
         const main = mainScrollRef.current;
         if (main) {
@@ -842,6 +844,7 @@ export default function App() {
     s.locked = 'none';
     s.target = null;
     document.documentElement.classList.remove('vl-tab-swipe-active');
+    setTabSwipeNavHidden(false);
     if (swipeRafRef.current !== null) {
       window.cancelAnimationFrame(swipeRafRef.current);
       swipeRafRef.current = null;
@@ -905,36 +908,6 @@ export default function App() {
     };
   }, []);
 
-  const handleWebContentScroll = () => {
-    if (activeTabRef.current !== 'web') return;
-    setWebNavHidden(true);
-    if (webNavIdleTimerRef.current !== null) {
-      window.clearTimeout(webNavIdleTimerRef.current);
-    }
-    webNavIdleTimerRef.current = window.setTimeout(() => {
-      setWebNavHidden(false);
-      webNavIdleTimerRef.current = null;
-    }, 420);
-  };
-
-  useEffect(() => {
-    if (activeTab !== 'web') {
-      setWebNavHidden(false);
-      if (webNavIdleTimerRef.current !== null) {
-        window.clearTimeout(webNavIdleTimerRef.current);
-        webNavIdleTimerRef.current = null;
-      }
-      return;
-    }
-    const onScroll = () => handleWebContentScroll();
-    window.addEventListener('scroll', onScroll, true);
-    return () => window.removeEventListener('scroll', onScroll, true);
-  }, [activeTab]);
-
-  useEffect(() => () => {
-    if (webNavIdleTimerRef.current !== null) window.clearTimeout(webNavIdleTimerRef.current);
-  }, []);
-
   useEffect(() => {
     const onNativeWebTabSwipe = (event: Event) => {
       const detail = (event as CustomEvent<{ direction?: 'next' | 'previous' }>).detail;
@@ -945,13 +918,23 @@ export default function App() {
         ? Math.min(tabs.length - 1, currentIndex + 1)
         : Math.max(0, currentIndex - 1);
       if (nextIndex === currentIndex) return;
+      setTabSwipeNavHidden(true);
+      if (tabSwipeNavTimerRef.current !== null) window.clearTimeout(tabSwipeNavTimerRef.current);
       setTabSlideDir(detail.direction === 'next' ? 'left' : 'right');
       handleSelectTab(tabs[nextIndex].id);
-      window.setTimeout(() => setTabSlideDir(null), 240);
+      tabSwipeNavTimerRef.current = window.setTimeout(() => {
+        setTabSwipeNavHidden(false);
+        setTabSlideDir(null);
+        tabSwipeNavTimerRef.current = null;
+      }, 280);
     };
     window.addEventListener('vl-native-web-tab-swipe', onNativeWebTabSwipe);
     return () => window.removeEventListener('vl-native-web-tab-swipe', onNativeWebTabSwipe);
   }, [tabs]);
+
+  useEffect(() => () => {
+    if (tabSwipeNavTimerRef.current !== null) window.clearTimeout(tabSwipeNavTimerRef.current);
+  }, []);
 
   const handleSelectTab = (tabId: TabId) => {
     const prevTab = activeTabRef.current;
@@ -4770,7 +4753,6 @@ export default function App() {
       {/* Independent Scrollable Main Content Container (reserves exact fixed bottom tab bar height) */}
       <main
         ref={mainScrollRef}
-        onScroll={activeTab === 'web' ? handleWebContentScroll : undefined}
         className={`app-tab-scroll flex-1 min-h-0 overflow-y-auto overscroll-y-contain touch-pan-y lg:overflow-visible w-full mx-auto ${activeTab === 'web' ? 'max-w-none px-0 pt-0' : 'max-w-7xl px-3 md:px-6'} ${
           activeTab === 'web'
             ? 'pt-0'
@@ -5218,8 +5200,7 @@ export default function App() {
               activeEmbed={activeEmbed}
               onSetActiveEmbed={setActiveEmbed}
               showMediaPlayer={showWebMediaPlayer}
-              bottomNavHidden={webNavHidden}
-              onUserScroll={handleWebContentScroll}
+              bottomNavHidden={false}
             />
           </div>
         )}
@@ -5356,7 +5337,7 @@ export default function App() {
         {/* Bottom spacer reserving fixed bottom tab bar height + 14px protruding center orb */}
         <div
           className="lg:hidden shrink-0 pointer-events-none"
-          style={{ height: `${keyboardOffset > 100 ? (keyboardOverlayOffset > 100 ? Math.min(keyboardOverlayOffset + 24, 340) : 24) : activeTab === 'web' && webNavHidden ? 0 : bottomBarHeight + 24}px` }}
+          style={{ height: `${keyboardOffset > 100 ? (keyboardOverlayOffset > 100 ? Math.min(keyboardOverlayOffset + 24, 340) : 24) : bottomBarHeight + 24}px` }}
           aria-hidden="true"
         />
       </main>
@@ -5367,7 +5348,7 @@ export default function App() {
         style={{ position: 'fixed', left: 0, right: 0, bottom: 0 }}
         aria-hidden={keyboardOffset > 100}
         className={`lg:hidden z-40 min-h-[78px] bg-white/80 text-slate-900 backdrop-blur-2xl border-t border-white/85 rounded-t-[24px] shadow-[0_-8px_32px_rgba(79,70,229,0.16),inset_0_1.5px_1px_rgba(255,255,255,0.9)] px-[2px] pt-[5px] pb-[max(5px,env(safe-area-inset-bottom))] transition-transform duration-150 overflow-visible ${
-          keyboardOffset > 100 || (activeTab === 'web' && webNavHidden) ? 'translate-y-full opacity-0 invisible pointer-events-none' : 'translate-y-0 opacity-100 visible'
+          keyboardOffset > 100 || tabSwipeNavHidden ? 'translate-y-full opacity-0 invisible pointer-events-none' : 'translate-y-0 opacity-100 visible'
         }`}
       >
         <div className="flex items-stretch justify-between w-full gap-[2px] sm:gap-[4px]">

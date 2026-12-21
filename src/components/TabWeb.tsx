@@ -1163,6 +1163,78 @@ export const TabWeb: React.FC<TabWebProps> = ({
                   </>
                 )}
               </div>
+              {videoFullscreen && (
+                <div
+                  data-vl-video-controls="true"
+                  className={`absolute bottom-0 left-0 right-0 z-[2147483004] flex flex-col gap-2 bg-gradient-to-t from-black/95 via-black/70 to-transparent px-3 pb-[max(env(safe-area-inset-bottom),12px)] pt-8 text-white transition-opacity duration-200 ${videoControlsVisible ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'}`}
+                  onPointerDown={(event) => {
+                    event.stopPropagation();
+                    resetVideoControlsTimer();
+                  }}
+                  onTouchStart={(event) => {
+                    event.stopPropagation();
+                    resetVideoControlsTimer();
+                  }}
+                >
+                  <div className="flex items-center justify-between gap-3 text-[11px] font-bold tabular-nums">
+                    <span>{formatMediaClock(video.currentTimeSec)}</span>
+                    <span>{formatMediaClock(video.durationSec)}</span>
+                  </div>
+                  <input
+                    data-vl-video-seek="true"
+                    type="range"
+                    min={0}
+                    max={Math.max(0, video.durationSec || 0)}
+                    step={0.25}
+                    value={video.durationSec > 0
+                      ? Math.min(Math.max(0, video.currentTimeSec), video.durationSec)
+                      : 0}
+                    disabled={!video.durationSec || video.durationSec <= 0}
+                    onPointerDown={(event) => {
+                      event.stopPropagation();
+                      resetVideoControlsTimer();
+                    }}
+                    onTouchStart={(event) => {
+                      event.stopPropagation();
+                      resetVideoControlsTimer();
+                    }}
+                    onChange={(event) => seekVideoTo(Number(event.target.value))}
+                    aria-label="Tua tiến trình video toàn màn hình"
+                    className="h-2 w-full cursor-pointer accent-purple-400 disabled:cursor-not-allowed disabled:opacity-40"
+                  />
+                  <div className="flex items-center justify-center gap-3">
+                    <button
+                      type="button"
+                      data-vl-video-action="previous"
+                      disabled={!hasMultipleVideo || video.currentIndex <= 0}
+                      onClick={() => { prevVideoTrack(); resetVideoControlsTimer(); }}
+                      aria-label="Video trước"
+                      className="min-h-10 rounded-xl bg-white/15 px-3 text-xs font-extrabold disabled:cursor-not-allowed disabled:opacity-35"
+                    >
+                      <span className="inline-flex items-center gap-1"><SkipBack className="h-4 w-4" /> Trước</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-vl-video-action="play-pause"
+                      onClick={() => { toggleVideoPlayPause(true); resetVideoControlsTimer(); }}
+                      aria-label={video.isPlaying ? 'Tạm dừng video' : 'Phát video'}
+                      className="min-h-11 rounded-full bg-white/20 px-5 text-sm font-extrabold"
+                    >
+                      {video.isPlaying ? 'Ⅱ' : '▶'}
+                    </button>
+                    <button
+                      type="button"
+                      data-vl-video-action="next"
+                      disabled={!hasMultipleVideo || video.currentIndex >= video.queue.length - 1}
+                      onClick={() => { nextVideoTrack(); resetVideoControlsTimer(); }}
+                      aria-label="Video tiếp theo"
+                      className="min-h-10 rounded-xl bg-white/15 px-3 text-xs font-extrabold disabled:cursor-not-allowed disabled:opacity-35"
+                    >
+                      <span className="inline-flex items-center gap-1">Tiếp <SkipForward className="h-4 w-4" /></span>
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
 
             <div className={videoFullscreen ? 'hidden' : 'flex items-start justify-between gap-2'}>
@@ -1232,7 +1304,7 @@ export const TabWeb: React.FC<TabWebProps> = ({
             <div className={videoFullscreen ? 'hidden' : 'flex flex-wrap items-center justify-center gap-3 pt-1'}>
               <button
                 type="button"
-                disabled={!hasMultipleVideo}
+                disabled={!hasMultipleVideo || video.currentIndex <= 0}
                 onClick={() => prevVideoTrack()}
                 aria-label="Video trước"
                 className="btn-glass-secondary min-h-[42px] px-3 text-xs font-extrabold flex items-center gap-1 cursor-pointer disabled:opacity-40"
@@ -1259,7 +1331,7 @@ export const TabWeb: React.FC<TabWebProps> = ({
 
               <button
                 type="button"
-                disabled={!hasMultipleVideo}
+                disabled={!hasMultipleVideo || video.currentIndex >= video.queue.length - 1}
                 onClick={() => nextVideoTrack()}
                 aria-label="Qua video"
                 className="btn-glass-secondary min-h-[42px] px-3 text-xs font-extrabold flex items-center gap-1 cursor-pointer disabled:opacity-40"

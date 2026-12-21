@@ -30,7 +30,7 @@ public final class MonitoredAppIconCache {
             Context context,
             PackageManager packageManager,
             ApplicationInfo appInfo,
-            int profileId) {
+            long profileId) {
         if (context == null || packageManager == null || appInfo == null
                 || appInfo.packageName == null || appInfo.packageName.trim().isEmpty()) {
             return "";
@@ -76,26 +76,26 @@ public final class MonitoredAppIconCache {
     }
 
     public static String cacheLauncherIcon(
-            Context context, int profileId, String packageName, long cacheVersion, Drawable drawable) {
+            Context context, long profileId, String packageName, long cacheVersion, Drawable drawable) {
         if (cacheVersion <= 0L) return "";
         return writeDrawable(context, profileId, packageName, cacheVersion, drawable);
     }
 
     public static String cacheNotificationIcon(
-            Context context, int profileId, String packageName, Drawable drawable) {
+            Context context, long profileId, String packageName, Drawable drawable) {
         if (context == null || packageName == null || packageName.trim().isEmpty() || drawable == null) {
             return "";
         }
         return writeDrawable(context, profileId, packageName, 0L, drawable);
     }
 
-    public static String getCachedNotificationIcon(Context context, int profileId, String packageName) {
+    public static String getCachedNotificationIcon(Context context, long profileId, String packageName) {
         if (context == null || packageName == null || packageName.trim().isEmpty()) return "";
         return readDataUri(cacheFile(context, profileId, packageName, 0L));
     }
 
     private static String writeDrawable(
-            Context context, int profileId, String packageName, long versionCode, Drawable drawable) {
+            Context context, long profileId, String packageName, long versionCode, Drawable drawable) {
         Bitmap bitmap = null;
         try {
             bitmap = Bitmap.createBitmap(ICON_SIZE_PX, ICON_SIZE_PX, Bitmap.Config.ARGB_8888);
@@ -159,7 +159,7 @@ public final class MonitoredAppIconCache {
         }
     }
 
-    private static File cacheFile(Context context, int profileId, String packageName, long versionCode) {
+    private static File cacheFile(Context context, long profileId, String packageName, long versionCode) {
         String digest = sha256(profileId + "|" + packageName + "|" + versionCode);
         return new File(new File(context.getCacheDir(), CACHE_DIR), digest + ".png");
     }

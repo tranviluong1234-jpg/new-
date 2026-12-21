@@ -1736,7 +1736,7 @@ export const TabAssistant: React.FC<TabAssistantProps> = ({
                 if (!saved.saved) throw new Error(saved.error || 'Không lưu được bản sao lưu vào thiết bị.');
                 reply = `Đã lưu bản sao lưu ${routedCommand.format.toUpperCase()} tại ${saved.path || fileName}.`;
               } else {
-                const exported = downloadLocalExport(routedCommand.format);
+                const exported = await downloadLocalExport(routedCommand.format);
                 fileName = exported.fileName;
                 reply = `Đã tạo bản sao lưu ${routedCommand.format.toUpperCase()}: ${fileName}.`;
               }

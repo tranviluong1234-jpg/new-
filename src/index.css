@@ -482,8 +482,10 @@ body.vl-video-portal-active {
   overflow: hidden !important;
   background: #000 !important;
 }
+/* Keep the app root interactive: the fullscreen video portal itself sits above it.
+   Disabling pointer events on #root made every modal (including Backup/Close) dead. */
 body.vl-video-portal-active > #root {
-  pointer-events: none !important;
+  pointer-events: auto !important;
 }
 html.vl-video-immersive,
 body.vl-video-immersive,
@@ -505,7 +507,7 @@ body.vl-video-immersive > #root {
   box-sizing: border-box !important;
 }
 body.vl-video-immersive > #root {
-  pointer-events: none !important;
+  pointer-events: auto !important;
 }
 
 /* Print 1/1 Single Page Invoice (A4 White Background, Black Ink) */

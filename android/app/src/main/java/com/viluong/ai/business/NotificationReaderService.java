@@ -17,6 +17,7 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.Parcelable;
 import android.os.UserHandle;
+import android.os.UserManager;
 import android.service.notification.NotificationListenerService;
 import android.service.notification.StatusBarNotification;
 import android.util.Log;
@@ -172,7 +173,7 @@ public class NotificationReaderService extends NotificationListenerService {
             if (!isDiagnosticWorkSource(pkg + " " + title + " " + body)) return;
             JSONObject raw = new JSONObject();
             raw.put("packageName", pkg);
-            raw.put("profileId", AndroidUserProfileCompat.getIdentifier(sbn.getUser(), Math.max(0, android.os.Process.myUid() / 100000)));
+            raw.put("profileId", AndroidUserProfileCompat.getProfileId(this, sbn.getUser(), AndroidUserProfileCompat.getCurrentProfileId(this)));
             raw.put("notificationTag", sbn.getTag() == null ? "" : sbn.getTag());
             raw.put("notifId", sbn.getId());
             raw.put("postTime", sbn.getPostTime());
@@ -227,7 +228,7 @@ public class NotificationReaderService extends NotificationListenerService {
                 .putString("notification_intake_last_raw_package", pkg)
                 .apply();
             Log.i(TAG, "RAW_NOTIFICATION_INTAKE package=" + pkg
-                + " profile=" + raw.optInt("profileId", -1)
+                + " profile=" + raw.optLong("profileId", -1L)
                 + " id=" + raw.optInt("notifId", 0)
                 + " tag=" + raw.optString("notificationTag", "")
                 + " titleChars=" + title.length()
@@ -238,7 +239,7 @@ public class NotificationReaderService extends NotificationListenerService {
         }
     }
 
-    private void recordParserOutcome(int profileId, String packageName, String outcome, long amount, String dedupKey) {
+    private void recordParserOutcome(long profileId, String packageName, String outcome, long amount, String dedupKey) {
         try {
             SharedPreferences prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
             long parserAt = System.currentTimeMillis();
@@ -252,7 +253,7 @@ public class NotificationReaderService extends NotificationListenerService {
                 if (row == null) continue;
                 JSONObject copy = new JSONObject(row.toString());
                 if (!attachedToRaw
-                        && profileId == row.optInt("profileId", profileId)
+                        && profileId == row.optLong("profileId", profileId)
                         && String.valueOf(packageName == null ? "" : packageName).equals(row.optString("packageName", ""))
                         && row.optString("parserOutcome", "raw_received_not_parsed").equals("raw_received_not_parsed")) {
                     copy.put("parserOutcome", outcome == null ? "" : outcome);
@@ -305,7 +306,7 @@ public class NotificationReaderService extends NotificationListenerService {
         }
     }
 
-    private String buildDepositDedupKey(int profileId, String packageName, String sender, String message, long amount, long postTime) {
+    private String buildDepositDedupKey(long profileId, String packageName, String sender, String message, long amount, long postTime) {
         try {
             String date = new SimpleDateFormat("yyyyMMdd", Locale.ROOT).format(new Date(postTime > 0 ? postTime : System.currentTimeMillis()));
             long eventTime = postTime > 0 ? postTime : System.currentTimeMillis();
@@ -823,7 +824,7 @@ public class NotificationReaderService extends NotificationListenerService {
             .trim();
     }
 
-    private boolean isPackageMonitored(String pkg, int profileId, Set<String> monitored, Set<String> disabled) {
+    private boolean isPackageMonitored(String pkg, long profileId, Set<String> monitored, Set<String> disabled) {
         if (disabled.contains(pkg)) return false;
         SharedPreferences prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         if (prefs.contains(KEY_MONITORED_PROFILE_PACKAGES)) {
@@ -985,7 +986,7 @@ public class NotificationReaderService extends NotificationListenerService {
         boolean depositDetected,
         long depositAmount,
         String depositDedupKey,
-        int profileId,
+        long profileId,
         String notificationTag
     ) {
         try {
@@ -1098,9 +1099,8 @@ public class NotificationReaderService extends NotificationListenerService {
         if (sbn == null || packageName == null || packageName.trim().isEmpty()) return;
         try {
             UserHandle user = sbn.getUser();
-            int currentProfileId = Math.max(0, android.os.Process.myUid() / 100000);
-            int profileId = AndroidUserProfileCompat.getIdentifier(user, currentProfileId);
-            if (profileId < 0) profileId = currentProfileId;
+            long currentProfileId = AndroidUserProfileCompat.getCurrentProfileId(this);
+            long profileId = AndroidUserProfileCompat.getProfileId(this, user, currentProfileId);
             Context profileContext = this;
             if (user != null && profileId != currentProfileId) {
                 try {
@@ -1192,7 +1192,7 @@ public class NotificationReaderService extends NotificationListenerService {
                 JSONObject old = oldRows.optJSONObject(i);
                 if (old == null) continue;
                 String oldPkg = old.optString("packageName", "");
-                int oldUser = old.optInt("profileId", currentProfileId);
+                long oldUser = old.optLong("profileId", currentProfileId);
                 String oldIdentity = oldUser + ":" + oldPkg;
                 if (oldPkg.isEmpty() || copied.contains(oldIdentity)) continue;
                 copied.add(oldIdentity);
@@ -1215,9 +1215,8 @@ public class NotificationReaderService extends NotificationListenerService {
         // "Android never delivered it" from "parser did not understand it".
         recordRawNotificationIntake(sbn);
 
-        int currentProfileId = Math.max(0, android.os.Process.myUid() / 100000);
-        int notificationProfileId = AndroidUserProfileCompat.getIdentifier(sbn.getUser(), currentProfileId);
-        if (notificationProfileId < 0) notificationProfileId = currentProfileId;
+        long currentProfileId = AndroidUserProfileCompat.getCurrentProfileId(this);
+        long notificationProfileId = AndroidUserProfileCompat.getProfileId(this, sbn.getUser(), currentProfileId);
         String notificationTag = sbn.getTag() == null ? "" : sbn.getTag();
         Notification notification = sbn.getNotification();
 

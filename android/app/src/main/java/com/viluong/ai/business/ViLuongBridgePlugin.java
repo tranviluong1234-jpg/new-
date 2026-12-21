@@ -14,6 +14,7 @@ import android.bluetooth.BluetoothSocket;
 import android.content.ActivityNotFoundException;
 import android.content.ComponentName;
 import android.content.ContentValues;
+import android.content.ContentUris;
 import android.content.ContentProviderOperation;
 import android.content.ContentProviderResult;
 import android.content.OperationApplicationException;
@@ -54,6 +55,7 @@ import android.os.Looper;
 import android.os.PowerManager;
 import android.os.RemoteException;
 import android.os.UserHandle;
+import android.os.UserManager;
 import android.print.PrintAttributes;
 import android.print.PrintManager;
 import android.provider.ContactsContract;
@@ -1874,7 +1876,7 @@ public class ViLuongBridgePlugin extends Plugin {
         call.resolve(ret);
     }
 
-    private String extractAppIconBase64(Context context, PackageManager pm, ApplicationInfo appInfo, int profileId) {
+    private String extractAppIconBase64(Context context, PackageManager pm, ApplicationInfo appInfo, long profileId) {
         return MonitoredAppIconCache.getOrCreateApplicationIcon(context, pm, appInfo, profileId);
     }
 
@@ -2022,7 +2024,7 @@ public class ViLuongBridgePlugin extends Plugin {
                 }
                 PackageManager pm = ctx.getPackageManager();
                 String selfPkg = ctx.getPackageName();
-                int currentProfileId = Math.max(0, android.os.Process.myUid() / 100000);
+                long currentProfileId = AndroidUserProfileCompat.getCurrentProfileId(ctx);
                 SharedPreferences prefs = ctx.getSharedPreferences(NotificationReaderService.PREFS_NAME, Context.MODE_PRIVATE);
                 boolean hasSavedSelection = prefs.contains(NotificationReaderService.KEY_MONITORED_PACKAGES);
                 Set<String> savedMonitored = hasSavedSelection
@@ -2060,8 +2062,10 @@ public class ViLuongBridgePlugin extends Plugin {
                 // Dual Apps can install the same package name in multiple Android users.
                 Map<String, ApplicationInfo> uniqueMap = new LinkedHashMap<>();
                 Map<String, LauncherActivityInfo> launcherActivityMap = new HashMap<>();
-                Map<String, Integer> profileIdMap = new HashMap<>();
+                Map<String, Long> profileIdMap = new HashMap<>();
                 Map<String, String> profileLabelMap = new HashMap<>();
+                Map<String, PackageManager> profilePackageManagerMap = new HashMap<>();
+                Map<String, Context> profileContextMap = new HashMap<>();
                 List<ApplicationInfo> allPackages = pm.getInstalledApplications(PackageManager.GET_META_DATA);
                 for (ApplicationInfo appInfo : allPackages) {
                     if (appInfo == null || appInfo.packageName == null) continue;
@@ -2084,6 +2088,8 @@ public class ViLuongBridgePlugin extends Plugin {
                         uniqueMap.put(identity, appInfo);
                         profileIdMap.put(identity, currentProfileId);
                         profileLabelMap.put(identity, "Hồ sơ hiện tại");
+                        profilePackageManagerMap.put(identity, pm);
+                        profileContextMap.put(identity, ctx);
                     }
                 }
 
@@ -2091,30 +2097,98 @@ public class ViLuongBridgePlugin extends Plugin {
                 // Resolve profile identity through the SDK-safe UserHandle compatibility helper.
                 try {
                     LauncherApps launcherApps = (LauncherApps) ctx.getSystemService(Context.LAUNCHER_APPS_SERVICE);
+                    java.util.LinkedHashSet<UserHandle> profileSet = new java.util.LinkedHashSet<>();
+                    profileSet.add(android.os.Process.myUserHandle());
+                    // LauncherApps is the supported app-enumeration API. UserManager is
+                    // queried as a second public source because some OEM launchers expose
+                    // associated profiles there even when LauncherApps returns a partial list.
+                    UserManager userManager = (UserManager) ctx.getSystemService(Context.USER_SERVICE);
+                    if (userManager != null) {
+                        try {
+                            List<UserHandle> associated = userManager.getUserProfiles();
+                            if (associated != null) profileSet.addAll(associated);
+                        } catch (SecurityException denied) {
+                            Log.w("ViLuongApps", "UserManager profile enumeration denied", denied);
+                        }
+                    }
                     if (launcherApps != null) {
-                        List<UserHandle> profiles = launcherApps.getProfiles();
-                        if (profiles != null) {
-                            accessibleProfileCount = profiles.size();
-                            for (UserHandle profile : profiles) {
+                        try {
+                            List<UserHandle> launcherProfiles = launcherApps.getProfiles();
+                            if (launcherProfiles != null) profileSet.addAll(launcherProfiles);
+                        } catch (SecurityException denied) {
+                            profileScanNote = "LauncherApps bị MagicOS giới hạn; đang thử danh sách hồ sơ UserManager và dữ liệu thông báo.";
+                        }
+                    }
+                    if (launcherApps != null) {
+                        List<UserHandle> profiles = new ArrayList<>(profileSet);
+                        accessibleProfileCount = profiles.size();
+                        int profilesWithApps = 0;
+                        int profileAppCount = 0;
+                        for (UserHandle profile : profiles) {
                                 if (profile == null) continue;
-                                final int profileId = AndroidUserProfileCompat.getIdentifier(profile, currentProfileId);
+                                final long profileId = AndroidUserProfileCompat.getProfileId(ctx, profile, currentProfileId);
                                 final String profileLabel = profileId == currentProfileId
-                                    ? "Hồ sơ hiện tại" : "Ứng dụng kép · hồ sơ " + profileId;
+                                    ? "Hồ sơ hiện tại" : (profileId < 0L
+                                        ? "Ứng dụng kép · hồ sơ chưa định danh" : "Ứng dụng kép · hồ sơ " + profileId);
                                 try {
+                                    Context profileContext = AndroidUserProfileCompat.createContextAsUser(ctx, profile);
+                                    PackageManager profilePm = profileContext != null
+                                        ? profileContext.getPackageManager() : pm;
                                     List<LauncherActivityInfo> profileActivities = launcherApps.getActivityList(null, profile);
-                                    if (profileActivities == null) continue;
-                                    for (LauncherActivityInfo activity : profileActivities) {
-                                        ApplicationInfo profileApp = activity.getApplicationInfo();
-                                        if (profileApp == null || profileApp.packageName == null
-                                                || profileApp.packageName.equals(selfPkg)) continue;
-                                        String identity = profileId + ":" + profileApp.packageName;
-                                        if (!uniqueMap.containsKey(identity)) {
-                                            uniqueMap.put(identity, profileApp);
-                                            profileIdMap.put(identity, profileId);
-                                            profileLabelMap.put(identity, profileLabel);
+                                    if (profileActivities != null) {
+                                        if (!profileActivities.isEmpty()) profilesWithApps++;
+                                        profileAppCount += profileActivities.size();
+                                        for (LauncherActivityInfo activity : profileActivities) {
+                                            ApplicationInfo profileApp = activity.getApplicationInfo();
+                                            if (profileApp == null || profileApp.packageName == null
+                                                    || profileApp.packageName.equals(selfPkg)) continue;
+                                            String identity = profileId + ":" + profileApp.packageName;
+                                            if (!uniqueMap.containsKey(identity)) {
+                                                uniqueMap.put(identity, profileApp);
+                                                profileIdMap.put(identity, profileId);
+                                                profileLabelMap.put(identity, profileLabel);
+                                                profilePackageManagerMap.put(identity, profilePm);
+                                                if (profileContext != null) profileContextMap.put(identity, profileContext);
+                                            }
+                                            if (!launcherActivityMap.containsKey(identity)) {
+                                                launcherActivityMap.put(identity, activity);
+                                            }
                                         }
-                                        if (!launcherActivityMap.containsKey(identity)) {
-                                            launcherActivityMap.put(identity, activity);
+                                    }
+
+                                    // Some OEM dual-app containers expose a profile-bound PackageManager
+                                    // but LauncherApps only returns launcher activities (not every installed app).
+                                    // Always merge the profile PackageManager result when access is granted.
+                                    if (profileContext != null) {
+                                        try {
+                                            List<ApplicationInfo> profileInstalled =
+                                                profilePm.getInstalledApplications(PackageManager.GET_META_DATA);
+                                            if (profileInstalled != null && !profileInstalled.isEmpty()) profilesWithApps++;
+                                            if (profileInstalled != null) {
+                                                for (ApplicationInfo profileApp : profileInstalled) {
+                                                    if (profileApp == null || profileApp.packageName == null
+                                                            || profileApp.packageName.equals(selfPkg)) continue;
+                                                    boolean systemApp = (profileApp.flags & ApplicationInfo.FLAG_SYSTEM) != 0;
+                                                    boolean updatedSystemApp = (profileApp.flags & ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0;
+                                                    String profilePkgLower = profileApp.packageName.toLowerCase(Locale.ROOT);
+                                                    boolean keySystemCommunication = profilePkgLower.equals("com.android.mms")
+                                                        || profilePkgLower.equals("com.google.android.apps.messaging")
+                                                        || profilePkgLower.equals("com.samsung.android.messaging");
+                                                    if (systemApp && !updatedSystemApp && !keySystemCommunication) continue;
+                                                    String identity = profileId + ":" + profileApp.packageName;
+                                                    if (uniqueMap.containsKey(identity)) continue;
+                                                    uniqueMap.put(identity, profileApp);
+                                                    profileIdMap.put(identity, profileId);
+                                                    profileLabelMap.put(identity, profileLabel);
+                                                    profilePackageManagerMap.put(identity, profilePm);
+                                                    profileContextMap.put(identity, profileContext);
+                                                    profileAppCount++;
+                                                }
+                                            }
+                                        } catch (SecurityException packageDenied) {
+                                            Log.w("ViLuongApps", "Profile PackageManager denied for " + profileId, packageDenied);
+                                        } catch (Throwable packageError) {
+                                            Log.w("ViLuongApps", "Profile PackageManager failed for " + profileId, packageError);
                                         }
                                     }
                                 } catch (SecurityException profileDenied) {
@@ -2123,9 +2197,14 @@ public class ViLuongBridgePlugin extends Plugin {
                                     profileScanNote = "Không đọc được đầy đủ một hồ sơ Android; ứng dụng quan sát qua thông báo vẫn được tự học và bổ sung.";
                                 }
                             }
+                        if (profileScanNote.isEmpty()) {
+                            profileScanNote = "Android công khai " + accessibleProfileCount
+                                + " hồ sơ; LauncherApps trả về " + profileAppCount
+                                + " ứng dụng có biểu tượng khởi chạy trong " + profilesWithApps
+                                + " hồ sơ. App Twin bị ROM ẩn chỉ xuất hiện sau khi phát sinh thông báo.";
                         }
                     } else {
-                        profileScanNote = "Thiết bị không cung cấp LauncherApps; chỉ quét hồ sơ hiện tại và danh sách ứng dụng tự học qua thông báo.";
+                        profileScanNote = "Thiết bị không cung cấp LauncherApps; chỉ quét hồ sơ hiện tại và ứng dụng đã quan sát qua thông báo.";
                     }
                 } catch (SecurityException profileDenied) {
                     profileScanNote = "Android/MagicOS không cho liệt kê hồ sơ chéo; NotificationListener sẽ tự đăng ký app clone khi có thông báo đến.";
@@ -2169,7 +2248,7 @@ public class ViLuongBridgePlugin extends Plugin {
                     if (learned == null) continue;
                     String learnedPkg = learned.optString("packageName", "").trim();
                     if (learnedPkg.isEmpty()) continue;
-                    int learnedProfile = learned.optInt("profileId", currentProfileId);
+                    long learnedProfile = learned.optLong("profileId", currentProfileId);
                     learnedByIdentity.put(learnedProfile + ":" + learnedPkg, learned);
                 }
 
@@ -2180,11 +2259,13 @@ public class ViLuongBridgePlugin extends Plugin {
                         if (appInfo == null || appInfo.packageName == null) continue;
                         String pkg = appInfo.packageName;
                         String lower = pkg.toLowerCase(Locale.ROOT);
-                        int profileId = profileIdMap.getOrDefault(identity, currentProfileId);
+                        long profileId = profileIdMap.getOrDefault(identity, currentProfileId);
+                        PackageManager appPm = profilePackageManagerMap.getOrDefault(identity, pm);
+                        Context appContext = profileContextMap.getOrDefault(identity, ctx);
                         boolean isSystem = (appInfo.flags & ApplicationInfo.FLAG_SYSTEM) != 0;
                         String label = pkg;
                         try {
-                            CharSequence rawLabel = pm.getApplicationLabel(appInfo);
+                            CharSequence rawLabel = appPm.getApplicationLabel(appInfo);
                             if (rawLabel != null && rawLabel.length() > 0) label = rawLabel.toString().trim();
                         } catch (Throwable labelDeniedForProfile) {
                             // A profile may be visible through LauncherApps while its resources
@@ -2238,14 +2319,14 @@ public class ViLuongBridgePlugin extends Plugin {
                                 if (launcherDrawable == null) launcherDrawable = launcherInfo.getIcon(0);
                                 if (launcherDrawable != null) {
                                     iconBase64 = MonitoredAppIconCache.cacheLauncherIcon(
-                                        ctx, profileId, pkg, MonitoredAppIconCache.getPackageCacheVersion(pm, pkg), launcherDrawable);
+                                        appContext, profileId, pkg, MonitoredAppIconCache.getPackageCacheVersion(appPm, pkg), launcherDrawable);
                                 }
                             } catch (Throwable launcherIconError) {
                                 Log.w("ViLuongApps", "Launcher icon unavailable for " + identity, launcherIconError);
                             }
                         }
                         if (iconBase64.isEmpty()) {
-                            iconBase64 = extractAppIconBase64(ctx, pm, appInfo, profileId);
+                            iconBase64 = extractAppIconBase64(appContext, appPm, appInfo, profileId);
                         }
                         if (iconBase64.isEmpty() && learnedRecord != null) {
                             iconBase64 = MonitoredAppIconCache.getCachedNotificationIcon(ctx, profileId, pkg);
@@ -2267,7 +2348,7 @@ public class ViLuongBridgePlugin extends Plugin {
                         if (learned == null) continue;
                         String pkg = learned.optString("packageName", "").trim();
                         if (pkg.isEmpty() || pkg.equals(selfPkg)) continue;
-                        int profileId = learned.optInt("profileId", currentProfileId);
+                        long profileId = learned.optLong("profileId", currentProfileId);
                         String identity = profileId + ":" + pkg;
                         if (emittedIdentities.contains(identity)) continue;
                         long lastSeenAt = learned.optLong("lastSeenAt", now);
@@ -2283,7 +2364,8 @@ public class ViLuongBridgePlugin extends Plugin {
                         JSObject obj = new JSObject();
                         obj.put("profileId", String.valueOf(profileId));
                         obj.put("profileLabel", learned.optString("profileLabel", profileId == currentProfileId
-                            ? "Hồ sơ hiện tại" : "Ứng dụng kép · hồ sơ " + profileId));
+                            ? "Hồ sơ hiện tại" : (profileId < 0L
+                                ? "Ứng dụng kép · hồ sơ chưa định danh" : "Ứng dụng kép · hồ sơ " + profileId)));
                         obj.put("appKey", profileId + ":" + pkg + ":" + pkg);
                         obj.put("userHandleKey", profileId + ":" + pkg);
                         obj.put("packageName", pkg);
@@ -2305,8 +2387,8 @@ public class ViLuongBridgePlugin extends Plugin {
 
                 if (profileScanNote.isEmpty()) {
                     profileScanNote = "Đã kiểm tra " + accessibleProfileCount
-                        + " hồ sơ mà Android cho phép truy cập; ứng dụng kép cùng package được tách theo hồ sơ. "
-                        + "Nếu MagicOS ẩn hồ sơ, app sẽ được bổ sung khi có thông báo đến.";
+                        + " hồ sơ Android công khai. Chỉ các hồ sơ được hệ thống cấp quyền mới quét được bằng LauncherApps; "
+                        + "App Twin ẩn sẽ được ghi nhận sau khi NotificationListener nhận thông báo.";
                 }
             } catch (Throwable scanError) {
                 profileScanNote = "Quét ứng dụng Android thất bại: "
@@ -4005,6 +4087,12 @@ public class ViLuongBridgePlugin extends Plugin {
         final String fileName = sanitizedName;
         final String base64 = call.getString("base64", "");
         final String mimeType = call.getString("mimeType", "application/octet-stream");
+        String requestedDirectory = call.getString("relativePath", "ViLuongAI");
+        if (requestedDirectory == null || requestedDirectory.trim().isEmpty()) requestedDirectory = "ViLuongAI";
+        requestedDirectory = requestedDirectory.replace('\\', '/').replaceAll("[^A-Za-z0-9_./-]", "_");
+        while (requestedDirectory.startsWith("/")) requestedDirectory = requestedDirectory.substring(1);
+        if (requestedDirectory.contains("..")) requestedDirectory = "ViLuongAI";
+        final String relativeDirectory = requestedDirectory.replaceAll("/+", "/");
         if (base64 == null || base64.trim().isEmpty()) {
             JSObject ret = new JSObject();
             ret.put("saved", false);
@@ -4028,10 +4116,25 @@ public class ViLuongBridgePlugin extends Plugin {
                 if (bytes.length == 0) throw new IllegalArgumentException("Dữ liệu file sau giải mã đang trống.");
 
                 Context ctx = getContext();
+                String targetRelativePath = Environment.DIRECTORY_DOWNLOADS + "/" + relativeDirectory;
+                // Replace a same-name backup in the same folder instead of creating (1), (2) duplicates.
+                String selection = MediaStore.MediaColumns.DISPLAY_NAME + "=? AND " + MediaStore.MediaColumns.RELATIVE_PATH + "=?";
+                try (Cursor existing = ctx.getContentResolver().query(
+                        MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                        new String[]{MediaStore.MediaColumns._ID}, selection,
+                        new String[]{fileName, targetRelativePath}, null)) {
+                    if (existing != null) {
+                        while (existing.moveToNext()) {
+                            long existingId = existing.getLong(0);
+                            Uri existingUri = ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, existingId);
+                            ctx.getContentResolver().delete(existingUri, null, null);
+                        }
+                    }
+                }
                 ContentValues values = new ContentValues();
                 values.put(MediaStore.Downloads.DISPLAY_NAME, fileName);
                 values.put(MediaStore.Downloads.MIME_TYPE, mimeType);
-                values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/ViLuongAI");
+                values.put(MediaStore.Downloads.RELATIVE_PATH, targetRelativePath);
                 values.put(MediaStore.Downloads.IS_PENDING, 1);
                 pendingUri = ctx.getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
                 if (pendingUri == null) throw new IllegalStateException("MediaStore không tạo được file trong Download/ViLuongAI.");
@@ -4063,7 +4166,7 @@ public class ViLuongBridgePlugin extends Plugin {
 
                 JSObject ret = new JSObject();
                 ret.put("saved", true);
-                ret.put("path", "Download/ViLuongAI/" + fileName);
+                ret.put("path", "Download/" + relativeDirectory + "/" + fileName);
                 ret.put("bytes", bytes.length);
                 call.resolve(ret);
             } catch (Exception error) {
@@ -4971,7 +5074,7 @@ public class ViLuongBridgePlugin extends Plugin {
                 jsItem.put("depositDetected", item.optBoolean("depositDetected", false));
                 jsItem.put("depositAmount", item.optLong("depositAmount", 0L));
                 jsItem.put("depositDedupKey", item.optString("depositDedupKey", ""));
-                jsItem.put("profileId", item.optInt("profileId", 0));
+                jsItem.put("profileId", item.optLong("profileId", 0L));
                 jsItem.put("notificationTag", item.optString("notificationTag", ""));
                 arr.put(jsItem);
             } catch (Exception ignored) {
