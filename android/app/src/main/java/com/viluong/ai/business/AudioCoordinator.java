@@ -1722,6 +1722,33 @@ public final class AudioCoordinator implements TextToSpeech.OnInitListener {
                 return;
             }
 
+            // Do not hand the microphone to SpeechRecognizer while the wake acknowledgement
+            // or any assistant/notification TTS is still audible. On HONOR devices the
+            // recognizer can start successfully but capture silence during this audio tail.
+            if (nativeTtsSpeaking || jsTtsSpeaking) {
+                logMicStep(requestedLogSessionId, 3, "mic_handoff_wait_tts",
+                    "nativeSpeaking=" + nativeTtsSpeaking + " jsSpeaking=" + jsTtsSpeaking);
+                mainHandler.postDelayed(
+                    () -> startCommandRecognitionInternal(callback, ownedByBackgroundBubble, waitRetries, diagnosticSessionId),
+                    120L
+                );
+                return;
+            }
+
+            long elapsedSinceTtsEnd = lastTtsEndedAtMs > 0L
+                ? System.currentTimeMillis() - lastTtsEndedAtMs
+                : POST_TTS_ECHO_COOLDOWN_MS;
+            long remainingTtsCooldown = POST_TTS_ECHO_COOLDOWN_MS - elapsedSinceTtsEnd;
+            if (remainingTtsCooldown > 0L) {
+                logMicStep(requestedLogSessionId, 3, "mic_handoff_wait_echo_cooldown",
+                    "remainingMs=" + remainingTtsCooldown);
+                mainHandler.postDelayed(
+                    () -> startCommandRecognitionInternal(callback, ownedByBackgroundBubble, waitRetries, diagnosticSessionId),
+                    remainingTtsCooldown
+                );
+                return;
+            }
+
             if (wakeAudioRecordActive && waitRetries < MAX_WAKE_MIC_RELEASE_RETRIES) {
                 wakeReleasePendingForSpeech = true;
                 AiForegroundService.setWakeListenerPaused(true);
@@ -1752,11 +1779,9 @@ public final class AudioCoordinator implements TextToSpeech.OnInitListener {
                 mainHandler.removeCallbacks(jsTtsWatchdogRunnable);
                 jsTtsWatchdogRunnable = null;
             }
-            jsTtsSpeaking = false;
-            if (nativeTtsSpeaking) {
-                stopCurrentUtteranceOnlyOnMain();
-            }
-            logMicStep(requestedLogSessionId, 3, "tts_stopped_before_mic_handoff", "nativeSpeaking=" + nativeTtsSpeaking);
+            logMicStep(requestedLogSessionId, 3, "tts_handoff_ready",
+                "nativeSpeaking=" + nativeTtsSpeaking + " jsSpeaking=" + jsTtsSpeaking
+                    + " postTtsCooldownMs=" + POST_TTS_ECHO_COOLDOWN_MS);
 
             boolean recAvailable = SpeechRecognizer.isRecognitionAvailable(appContext);
             logMicStep(requestedLogSessionId, 4, "recognition_available_check", "available=" + recAvailable);

@@ -20,13 +20,14 @@
     "test:back-navigation": "tsc src/utils/backNavigation.ts --target ES2020 --module ES2020 --outDir .tmp-back-navigation && node tests/backNavigation.test.mjs",
     "test:ui-safety": "npm run test:json-export && npm run test:back-navigation && npm run test:async-action-guard",
     "test:async-action-guard": "tsc src/utils/asyncActionGuard.ts --target ES2020 --module ES2020 --outDir .tmp-async-action && node tests/asyncActionGuard.test.mjs",
-    "test:all-safe": "npm run test:network-guard && npm run test:deposit-parser && npm run test:gesture && npm run test:tab-swipe-integration && npm run test:ui-safety && npm run test:android-clone-scan && npm run test:tab-web-video && npm run test:backup-file-flow && npm run test:notification-profile && npm run test:widget-mic",
+    "test:all-safe": "npm run test:network-guard && npm run test:deposit-parser && npm run test:gesture && npm run test:tab-swipe-integration && npm run test:ui-safety && npm run test:android-clone-scan && npm run test:tab-web-video && npm run test:backup-file-flow && npm run test:notification-profile && npm run test:widget-mic && npm run test:audio-handoff",
     "test:android-clone-scan": "node --test tests/androidCloneScan.test.mjs",
     "test:tab-web-video": "node --test tests/tabWebVideoControls.test.mjs",
     "test:tab-swipe-integration": "node --test tests/tabSwipeIntegration.test.mjs",
     "test:backup-file-flow": "node --test tests/backupFileFlow.test.mjs",
     "test:notification-profile": "node --test tests/notificationProfileLong.test.mjs",
-    "test:widget-mic": "node --test tests/widgetMicLaunch.test.mjs"
+    "test:widget-mic": "node --test tests/widgetMicLaunch.test.mjs",
+    "test:audio-handoff": "node --test tests/audioMicHandoff.test.mjs"
   },
   "dependencies": {
     "@capacitor-community/contacts": "^8.0.0",
