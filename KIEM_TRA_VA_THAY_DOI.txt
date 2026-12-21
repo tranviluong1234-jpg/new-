@@ -268,3 +268,31 @@ Kiểm thử HONOR/MagicOS: CẦN TEST LẠI trên thiết bị thật.
 
 Không khẳng định không còn lỗi tồn đọng cho đến khi build APK mới, cài trên máy
 và chạy các bài kiểm tra phần cứng, thông báo, widget, video, IME, lưu file và TTS.
+
+======================================================================
+CAP NHAT BO SUNG — SUA LOI TYPESCRIPT GITHUB ACTIONS (21/12/2026)
+======================================================================
+
+Theo log GitHub Actions do nguoi dung cung cap, da xu ly 7 loi TypeScript:
+
+1. src/components/ApiKeyCard.tsx
+   - Chuan hoa callback onSave thanh Promise<void> | void.
+   - Await onSave trong handler async; tranh loi PromiseLike<void>.
+
+2. src/components/TabSettings.tsx
+   - Dung exportWorkerRef de lay Worker can terminate, tranh suy luan never.
+   - Khai bao lai THEME_OPTIONS co kieu phan tu ro rang; sua loi thieu themes
+     va implicit any cua tham so t.
+
+3. src/services/proactiveNotificationAssistant.ts
+   - Dua matchedInventory vao dung pham vi truoc cac nhanh su dung.
+   - Sua cac loi Cannot find name matchedInventory tai cac vi tri lien quan.
+
+Kiem tra source sau sua:
+- Da xac nhan cac khai bao va diem su dung tren co mat trong 3 file.
+- Cac bo test logic truoc do van la ket qua da chay: 69 assertions/checks.
+- Chua co ket qua GitHub Actions moi sau sua trong phien nay.
+- Chua xac nhan full TypeScript build, Gradle build hoac APK tren thiet bi.
+
+Trang thai phat hanh: ZIP ma nguon da cap nhat; APK can build lai tren GitHub
+Actions. Neu Actions phat sinh loi moi, can xu ly theo log moi.

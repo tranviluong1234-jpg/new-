@@ -426,6 +426,11 @@ export function analyzeNotificationForProactivePrompt(
   const bankLabel = detectBankLabel(item.appName, item.packageName, normAll);
   const amount = extractMoneyAmount(item.message);
   const productHint = extractProductHint(normAll);
+  const matchedInventoryItems = inventory.filter((candidate) => {
+    const name = normalizeAsciiLower(candidate.name || '');
+    return name.length >= 5 && containsNormalizedPhrase(normMsg, name);
+  });
+  const matchedInventory = matchedInventoryItems.length === 1 ? matchedInventoryItems[0] : undefined;
   const customerMatch = extractCustomerNameCandidate(item, customers, `${normSender} ${normMsg}`);
   const bankAccountNumber = extractBankAccountNumber(item.message);
   const bankAccountOwner = extractBankAccountOwner(item.message);

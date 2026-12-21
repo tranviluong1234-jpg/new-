@@ -160,6 +160,16 @@ interface AiProviderStatusItem {
   model: string;
 }
 
+const THEME_OPTIONS: Array<{ id: ThemeId; name: string; desc: string; preview: string }> = [
+  { id: 'white', name: 'Trắng pha lê', desc: 'Sáng, thoáng và rõ nét', preview: 'bg-gradient-to-br from-white to-slate-200' },
+  { id: 'cobalt', name: 'Cobalt đêm', desc: 'Xanh tím đậm, tương phản cao', preview: 'bg-gradient-to-br from-indigo-950 to-blue-950' },
+  { id: 'sky', name: 'Bầu trời', desc: 'Xanh tím dịu nhẹ', preview: 'bg-gradient-to-br from-violet-200 to-sky-200' },
+  { id: 'liquid', name: 'Liquid Glass', desc: 'Kính lỏng mặc định', preview: 'bg-gradient-to-br from-cyan-200/80 via-white to-violet-300' },
+  { id: 'frosted', name: 'Kính mờ', desc: 'Kính mờ nền tối', preview: 'bg-gradient-to-br from-slate-800 to-indigo-950' },
+  { id: 'metallic-cobalt', name: 'Metallic Cobalt', desc: 'Kim loại xanh neon', preview: 'bg-gradient-to-br from-blue-950 via-blue-700 to-cyan-400' },
+  { id: 'slate-glass', name: 'Slate Glass', desc: 'Kính xanh xám dịu mắt', preview: 'bg-gradient-to-br from-slate-400 to-slate-600' },
+];
+
 interface TabSettingsProps {
   settings: AppSettings;
   orders: Order[];
@@ -1292,7 +1302,6 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
     exportCancelledRef.current = false;
     setExportingJson(true);
     setSyncMessage('Đang chuẩn bị file sao lưu JSON...');
-    let worker: Worker | null = null;
     const deadline = Date.now() + 12_000;
     const ensureActive = () => {
       if (exportCancelledRef.current || runId !== exportRunRef.current) {
@@ -1333,9 +1342,8 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
       };
 
       const json = await withStageTimeout(new Promise<string>((resolve, reject) => {
-        worker = new Worker(new URL('../workers/jsonBackupExport.worker.ts', import.meta.url), { type: 'module' });
-        exportWorkerRef.current = worker;
-        const localWorker = worker;
+        const localWorker = new Worker(new URL('../workers/jsonBackupExport.worker.ts', import.meta.url), { type: 'module' });
+        exportWorkerRef.current = localWorker;
         exportCancelRef.current = () => {
           localWorker.terminate();
           reject(new Error('EXPORT_CANCELLED'));
@@ -1414,12 +1422,13 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
         setSyncMessage(`Xuất JSON thất bại: ${message}`);
       }
     } finally {
-      worker?.terminate();
+      const workerToTerminate = exportWorkerRef.current;
+      workerToTerminate?.terminate();
       if (exportReaderRef.current?.readyState === FileReader.LOADING) {
         try { exportReaderRef.current.abort(); } catch { /* ignore */ }
       }
       exportReaderRef.current = null;
-      if (exportWorkerRef.current === worker) exportWorkerRef.current = null;
+      if (exportWorkerRef.current === workerToTerminate) exportWorkerRef.current = null;
       if (runId === exportRunRef.current) {
         exportCancelRef.current = null;
         setExportingJson(false);
@@ -4421,7 +4430,7 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              {themes.map((t) => {
+              {THEME_OPTIONS.map((t) => {
                 const active = settings.theme === t.id;
                 return (
                   <button
