@@ -347,7 +347,7 @@ public class ViLuongBridgePlugin extends Plugin {
         String logLine,
         boolean spokenByNative,
         boolean readerAllowed,
-        int profileId,
+        long profileId,
         String notificationTag,
         boolean depositDetected,
         long depositAmount,
