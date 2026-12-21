@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/business_widget_root" android:layout_width="match_parent" android:layout_height="match_parent"
+    android:orientation="horizontal" android:gravity="center_vertical" android:padding="12dp"
+    android:background="@drawable/widget_glass_gray" android:clipChildren="false" android:clipToPadding="false">
+    <LinearLayout android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center_vertical" android:orientation="vertical">
+        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="📦  ĐIỀU HÀNH KINH DOANH" android:textColor="#253247" android:textStyle="bold" android:textSize="14sp" />
+        <LinearLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:gravity="center_vertical" android:orientation="horizontal">
+            <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:orientation="vertical" android:padding="7dp" android:background="@drawable/widget_reminder_glass">
+                <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="🛒 ĐƠN HÀNG" android:textColor="#526176" android:textSize="10sp" android:textStyle="bold" />
+                <TextView android:id="@+id/business_orders" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Mở ứng dụng" android:textColor="#253247" android:textSize="14sp" android:textStyle="bold" android:maxLines="1" />
+            </LinearLayout>
+            <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:layout_marginStart="6dp" android:orientation="vertical" android:padding="7dp" android:background="@drawable/widget_reminder_glass">
+                <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="💰 CÔNG NỢ" android:textColor="#526176" android:textSize="10sp" android:textStyle="bold" />
+                <TextView android:id="@+id/business_debt" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Chưa đồng bộ" android:textColor="#253247" android:textSize="13sp" android:textStyle="bold" android:maxLines="1" />
+            </LinearLayout>
+            <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:layout_marginStart="6dp" android:orientation="vertical" android:padding="7dp" android:background="@drawable/widget_reminder_glass">
+                <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="🧰 TỒN KHO" android:textColor="#526176" android:textSize="10sp" android:textStyle="bold" />
+                <TextView android:id="@+id/business_stock" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Chưa đồng bộ" android:textColor="#253247" android:textSize="13sp" android:textStyle="bold" android:maxLines="1" />
+            </LinearLayout>
+        </LinearLayout>
+        <TextView android:id="@+id/business_footer" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Chạm để mở báo cáo kinh doanh" android:textColor="#64748B" android:textSize="10sp" android:maxLines="1" />
+    </LinearLayout>
+    <ImageView android:id="@+id/business_widget_mic" android:layout_width="48dp" android:layout_height="48dp" android:layout_marginStart="8dp" android:padding="11dp" android:background="@drawable/widget_mic_pill" android:src="@drawable/widget_ic_mic" android:contentDescription="Gọi trợ lý AI" />
+</LinearLayout>

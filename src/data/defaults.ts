@@ -41,47 +41,9 @@ export const DEFAULT_INVENTORY: InventoryItem[] = [
   },
 ];
 
-export const DEFAULT_ORDERS: Order[] = [
-  {
-    id: 'ord-1',
-    orderCode: 'VL-261205-01',
-    customerName: 'Anh Sơn Bình Tân',
-    phone: '0909123456',
-    address: '128 Đường Tên Lửa, Bình Trị Đông B, Bình Tân, TP.HCM',
-    productName: 'Máy may trụ 1 kim cào bơi may ba lô túi xách',
-    productImage: '/src/assets/images/machine_postbed_sewing_1796673001911.jpg',
-    totalPrice: 7500000,
-    depositAmount: 2000000,
-    depositMethod: 'transfer',
-    shippingFee: 0,
-    remainingAmount: 5500000,
-    remainingMethod: 'cash',
-    deliveryDate: new Date().toISOString().slice(0, 10),
-    bankId: 'vcb',
-    bankName: 'Vietcombank',
-    bankAccountNumber: '1028889999',
-    bankAccountOwner: 'TRAN VI LUONG',
-    warranty: '12 tháng',
-    notes: 'Test máy tại xưởng, bảo hành 12 tháng mô tơ & linh kiện',
-    createdAt: new Date().toISOString(),
-    status: 'partial',
-  },
-];
+export const DEFAULT_ORDERS: Order[] = [];
 
-export const DEFAULT_CUSTOMERS: Customer[] = [
-  {
-    id: 'cus-1',
-    name: 'Anh Sơn Bình Tân',
-    phone: '0909123456',
-    address: '128 Đường Tên Lửa, Bình Trị Đông B, Bình Tân, TP.HCM',
-    lastProduct: 'Máy may trụ 1 kim cào bơi may ba lô túi xách',
-    lastOrderCode: 'VL-261205-01',
-    lastOrderDate: new Date().toISOString(),
-    totalSpent: 7500000,
-    totalDebt: 5500000,
-    orderCount: 1,
-  },
-];
+export const DEFAULT_CUSTOMERS: Customer[] = [];
 
 export const DEFAULT_MONITORED_APPS: MonitoredApp[] = [
   { packageName: 'com.zing.zalo', name: 'Zalo', category: 'social', isSystem: false, installed: true, selected: true },

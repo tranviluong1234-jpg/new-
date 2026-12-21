@@ -160,6 +160,7 @@ import org.json.JSONObject;
     }
 )
 public class ViLuongBridgePlugin extends Plugin {
+    private static final String TAG = "ViLuongBridgePlugin";
     private static final UUID SPP_UUID = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB");
     private static final String PENDING_MEDIA_PREFS = "vl_pending_media_unlock";
     private static final String PENDING_MEDIA_QUERY = "query";
@@ -5169,6 +5170,36 @@ public class ViLuongBridgePlugin extends Plugin {
         getContext().getSharedPreferences("vl_weather_calendar_widget", Context.MODE_PRIVATE).edit().putString("reminder", text).apply();
         WeatherCalendarWidgetProvider.refreshAll(getContext());
         JSObject ret = new JSObject(); ret.put("ok", true); call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void updateBusinessHomeWidget(PluginCall call) {
+        android.content.SharedPreferences.Editor e = getContext().getSharedPreferences(BusinessOverviewWidgetProvider.PREFS, Context.MODE_PRIVATE).edit();
+        e.putString("orders", widgetText(call.getString("orders", "Mở ứng dụng"), 28));
+        e.putString("debt", widgetText(call.getString("debt", "Chưa đồng bộ"), 28));
+        e.putString("stock", widgetText(call.getString("stock", "Chưa đồng bộ"), 28));
+        e.putString("footer", widgetText(call.getString("footer", "Chạm để mở báo cáo kinh doanh"), 48));
+        e.apply();
+        BusinessOverviewWidgetProvider.refresh(getContext());
+        JSObject ret = new JSObject(); ret.put("ok", true); call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void updateAssistantHomeWidget(PluginCall call) {
+        android.content.SharedPreferences.Editor e = getContext().getSharedPreferences(SmartAssistantWidgetProvider.PREFS, Context.MODE_PRIVATE).edit();
+        e.putString("summary", widgetText(call.getString("summary", "Hôm nay có việc cần xử lý"), 48));
+        e.putString("task1", widgetText(call.getString("task1", "☑  Kiểm tra đơn hàng mới"), 64));
+        e.putString("task2", widgetText(call.getString("task2", "•  Nhắc công nợ khách hàng"), 64));
+        e.putString("footer", widgetText(call.getString("footer", "Chạm để xem lịch sử trợ lý"), 48));
+        e.apply();
+        SmartAssistantWidgetProvider.refresh(getContext());
+        JSObject ret = new JSObject(); ret.put("ok", true); call.resolve(ret);
+    }
+
+    private static String widgetText(String value, int maxLength) {
+        if (value == null) return "";
+        String clean = value.trim();
+        return clean.length() > maxLength ? clean.substring(0, maxLength - 1) + "…" : clean;
     }
 
     @PluginMethod

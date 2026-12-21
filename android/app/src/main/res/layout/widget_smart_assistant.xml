@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/smart_widget_root" android:layout_width="match_parent" android:layout_height="match_parent"
+    android:orientation="horizontal" android:gravity="center_vertical" android:padding="12dp"
+    android:background="@drawable/widget_glass_sky" android:clipChildren="false" android:clipToPadding="false">
+    <LinearLayout android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center_vertical" android:orientation="vertical">
+        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="🔔  TRỢ LÝ THÔNG MINH" android:textColor="#12365B" android:textStyle="bold" android:textSize="14sp" />
+        <TextView android:id="@+id/smart_widget_summary" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="4dp" android:text="Hôm nay có 3 việc cần xử lý" android:textColor="#12365B" android:textSize="13sp" android:textStyle="bold" android:maxLines="1" />
+        <LinearLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:gravity="center_vertical" android:orientation="vertical" android:padding="8dp" android:background="@drawable/widget_reminder_glass">
+            <TextView android:id="@+id/smart_widget_task1" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="☑  Kiểm tra đơn hàng mới" android:textColor="#12365B" android:textSize="11sp" android:maxLines="1" android:ellipsize="end" />
+            <TextView android:id="@+id/smart_widget_task2" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="4dp" android:text="•  Nhắc công nợ khách hàng" android:textColor="#31577E" android:textSize="11sp" android:maxLines="1" android:ellipsize="end" />
+        </LinearLayout>
+        <TextView android:id="@+id/smart_widget_footer" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Chạm để xem lịch sử trợ lý" android:textColor="#31577E" android:textSize="10sp" android:maxLines="1" />
+    </LinearLayout>
+    <ImageView android:id="@+id/smart_widget_mic" android:layout_width="48dp" android:layout_height="48dp" android:layout_marginStart="8dp" android:padding="11dp" android:background="@drawable/widget_mic_pill" android:src="@drawable/widget_ic_mic" android:contentDescription="Gọi trợ lý AI" />
+</LinearLayout>

@@ -865,6 +865,28 @@ export default function App() {
   useEffect(() => saveStorageSafe('vl_orders', orders), [orders]);
   useEffect(() => saveStorageSafe('vl_customers', customers), [customers]);
   useEffect(() => saveStorageSafe('vl_inventory', inventory), [inventory]);
+
+  // Keep Android home-screen business widget derived from the current app state.
+  // Receivables are counted only for customers that still exist in the customer list,
+  // so deleted customers cannot remain visible through stale widget preferences.
+  useEffect(() => {
+    if (!isNativeAndroid()) return;
+    const activeCustomerOrders = orders.filter((order) => customers.some((customer) => {
+      const samePhone = normalizeVNPhone(customer.phone) &&
+        normalizeVNPhone(customer.phone) === normalizeVNPhone(order.phone);
+      const sameName = stripAccentsLower(customer.name || '') === stripAccentsLower(order.customerName || '');
+      return Boolean(samePhone || sameName);
+    }));
+    const activeDebt = activeCustomerOrders.reduce((sum, order) =>
+      sum + Math.max(0, Number(order.remainingAmount) || 0), 0);
+    const stockUnits = inventory.reduce((sum, item) => sum + Math.max(0, Number(item.stock) || 0), 0);
+    void getBridge()?.updateBusinessHomeWidget?.({
+      orders: `${orders.length} đơn hàng`,
+      debt: formatVND(activeDebt),
+      stock: `${stockUnits} sản phẩm`,
+      footer: `Cập nhật tự động · ${new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })}`,
+    }).catch((error) => console.warn('[HomeWidget] Không thể đồng bộ dữ liệu kinh doanh:', error));
+  }, [orders, customers, inventory]);
   useEffect(() => saveStorageSafe('vl_settings', settings), [settings]);
   useEffect(() => saveStorageSafe('vl_saved_bank', savedBank), [savedBank]);
   useEffect(() => saveStorageSafe('vl_monitored_apps', apps), [apps]);
