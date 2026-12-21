@@ -24,3 +24,12 @@ test('microphone handoff no longer force-stops an active acknowledgement', () =>
   assert.doesNotMatch(block, /stopCurrentUtteranceOnlyOnMain\(\)/);
   assert.match(block, /tts_handoff_ready/);
 });
+
+
+test('native assistant TTS uses the known-audible Android output route and app-level volume', () => {
+  assert.match(audio, /\.setUsage\(AudioAttributes\.USAGE_MEDIA\)/);
+  assert.match(audio, /params\.putInt\(TextToSpeech\.Engine\.KEY_PARAM_STREAM, AudioManager\.STREAM_MUSIC\)/);
+  assert.match(audio, /params\.putFloat\(TextToSpeech\.Engine\.KEY_PARAM_VOLUME, liveVol01\)/);
+  assert.doesNotMatch(audio, /AudioManager\.STREAM_ACCESSIBILITY/);
+  assert.doesNotMatch(audio, /AudioAttributes\.USAGE_ASSISTANT/);
+});

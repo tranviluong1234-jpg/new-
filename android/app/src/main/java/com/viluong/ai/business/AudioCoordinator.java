@@ -1043,10 +1043,13 @@ public final class AudioCoordinator implements TextToSpeech.OnInitListener {
     private void configureTtsEngineOnMain(TextToSpeech engine, TtsChannel channel, String languageTag) {
         if (engine == null) return;
         try {
+            // Keep Android TTS on the standard media playback route. Some OEM ROMs
+            // (including HONOR builds) can accept STREAM_ACCESSIBILITY / USAGE_ASSISTANT
+            // requests and complete their callbacks without making speech audible when
+            // the accessibility stream is not exposed or has no active volume control.
+            // The app's own assistantVolume is still applied below through KEY_PARAM_VOLUME.
             AudioAttributes attrs = new AudioAttributes.Builder()
-                .setUsage(Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                    ? AudioAttributes.USAGE_ASSISTANT
-                    : AudioAttributes.USAGE_MEDIA)
+                .setUsage(AudioAttributes.USAGE_MEDIA)
                 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                 .build();
             engine.setAudioAttributes(attrs);
@@ -1519,12 +1522,10 @@ public final class AudioCoordinator implements TextToSpeech.OnInitListener {
 
         Bundle params = new Bundle();
         params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, liveVol01);
-        // Keep assistant speech on the accessibility/assistant volume channel where supported;
-        // do not tie speech volume to the user's media volume.
-        params.putInt(TextToSpeech.Engine.KEY_PARAM_STREAM,
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-                ? AudioManager.STREAM_ACCESSIBILITY
-                : AudioManager.STREAM_MUSIC);
+        // Use the route proven to play reliably on the supported Android/HONOR builds.
+        // Assistant loudness remains independently adjustable via KEY_PARAM_VOLUME above,
+        // without changing the device's media-stream volume setting.
+        params.putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC);
         params.putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, uttId);
 
         int result = TextToSpeech.ERROR;
