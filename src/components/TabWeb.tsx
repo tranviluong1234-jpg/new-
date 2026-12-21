@@ -212,6 +212,46 @@ export const TabWeb: React.FC<TabWebProps> = ({
   activeVideoTrackRef.current = playerState.video.currentTrack;
   isVideoPlayingRef.current = playerState.video.isPlaying;
 
+  // Audio-only mode hides the visual player without unmounting the YouTube iframe,
+  // so the current audio stream can continue while the top camera capsule stays visible.
+  useEffect(() => {
+    if (!playerState.audioOnlyMode) return;
+    if (videoFullscreen) setVideoFullscreen(false);
+    const host = videoYtHostRef.current;
+    const section = host?.closest('section[aria-label="Trình xem video"]') as HTMLElement | null;
+    if (!host || !section) return;
+    const previous = {
+      section: section.getAttribute('style'),
+      host: host.getAttribute('style'),
+    };
+    section.style.position = 'fixed';
+    section.style.left = '-10000px';
+    section.style.top = '0';
+    section.style.width = '2px';
+    section.style.height = '2px';
+    section.style.minWidth = '2px';
+    section.style.minHeight = '2px';
+    section.style.maxWidth = '2px';
+    section.style.maxHeight = '2px';
+    section.style.margin = '0';
+    section.style.padding = '0';
+    section.style.border = '0';
+    section.style.opacity = '0';
+    section.style.overflow = 'hidden';
+    section.style.pointerEvents = 'none';
+    section.style.zIndex = '-1';
+    host.style.width = '2px';
+    host.style.height = '2px';
+    host.style.minWidth = '2px';
+    host.style.minHeight = '2px';
+    return () => {
+      if (previous.section === null) section.removeAttribute('style');
+      else section.setAttribute('style', previous.section);
+      if (previous.host === null) host.removeAttribute('style');
+      else host.setAttribute('style', previous.host);
+    };
+  }, [playerState.audioOnlyMode, videoFullscreen]);
+
   useEffect(() => {
     const unsubState = subscribeMediaPlayerState(setPlayerState);
     const unsubAudio = audioTaskManager.subscribe((snap) => {

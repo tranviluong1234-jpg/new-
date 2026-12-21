@@ -4,6 +4,7 @@ import {
   ExternalLink,
   EyeOff,
   Film,
+  Headphones,
   Loader2,
   Music2,
   Pause,
@@ -29,6 +30,7 @@ import {
   prevMusicTrack,
   seekMusicTo,
   setMediaViewMode,
+  setAudioOnlyMode,
   stopMusic,
   stopVideo,
   subscribeMediaPlayerCommands,
@@ -784,7 +786,7 @@ export const LiquidMediaPlayer: React.FC<LiquidMediaPlayerProps> = ({
   const video = playerState.video;
   const musicTrack = music.currentTrack;
   const hasMultipleMusic = music.queue.length > 1;
-  const hideFloatingInWebTab = activeTab === 'web';
+  const hideFloatingInWebTab = false; // Keep the top media capsule visible across all tabs, including Web.
 
   return (
     <>
@@ -856,10 +858,22 @@ export const LiquidMediaPlayer: React.FC<LiquidMediaPlayerProps> = ({
         return (
           <div
             data-no-tab-swipe="true"
-            className="fixed left-1/2 top-[calc(env(safe-area-inset-top,0px)+8px)] z-[115] -translate-x-1/2 pointer-events-auto"
+            className="fixed left-1/2 top-[calc(env(safe-area-inset-top,0px)+8px)] z-[2147483647] -translate-x-1/2 pointer-events-auto"
             style={{ width: capsuleCollapsed ? 'auto' : 'min(94vw, 390px)' }}
           >
-            {capsuleCollapsed ? (
+            {playerState.audioOnlyMode ? (
+              <button
+                type="button"
+                onClick={() => setAudioOnlyMode(false)}
+                aria-label="Khôi phục trình phát media"
+                title="Khôi phục hình ảnh và điều khiển"
+                className="flex h-9 items-center gap-2 rounded-full border border-cyan-300/45 bg-slate-950/95 px-3 text-white shadow-xl backdrop-blur-2xl"
+              >
+                <Headphones className="h-4 w-4 text-cyan-300" />
+                <span className="max-w-[34vw] truncate text-[10px] font-bold">Đang nghe · {capsuleTrack.title}</span>
+                <span className={`h-2 w-2 rounded-full ${capsuleChannel.isPlaying ? 'bg-emerald-400 animate-pulse' : 'bg-slate-400'}`} />
+              </button>
+            ) : capsuleCollapsed ? (
               <button
                 type="button"
                 onClick={() => setCapsuleCollapsed(false)}
@@ -905,6 +919,15 @@ export const LiquidMediaPlayer: React.FC<LiquidMediaPlayerProps> = ({
                 </button>
                 <button
                   type="button"
+                  onClick={() => setAudioOnlyMode(true)}
+                  aria-label="Chỉ nghe âm thanh, ẩn hình ảnh và trình phát"
+                  title="Chỉ nghe · Ẩn trình phát"
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-cyan-200 hover:bg-cyan-400/20"
+                >
+                  <Headphones className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
                   onClick={() => setCapsuleCollapsed(true)}
                   aria-label="Thu gọn viên nang media"
                   title="Thu gọn"
@@ -945,6 +968,15 @@ export const LiquidMediaPlayer: React.FC<LiquidMediaPlayerProps> = ({
                 className="rounded-xl bg-white/10 px-2.5 py-1.5 text-xs font-semibold text-slate-200 hover:bg-white/20"
               >
                 Thu nhỏ
+              </button>
+              <button
+                type="button"
+                onClick={() => setAudioOnlyMode(true)}
+                aria-label="Chỉ nghe âm thanh"
+                title="Chỉ nghe · Ẩn trình phát"
+                className="rounded-xl bg-cyan-400/15 p-2 text-cyan-200 hover:bg-cyan-400/25"
+              >
+                <Headphones className="h-4 w-4" />
               </button>
               <span className="truncate text-[11px] font-bold uppercase tracking-wider text-sky-300">
                 Trình phát Nhạc · {musicTrack.sourceLabel}

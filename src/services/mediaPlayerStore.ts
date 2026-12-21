@@ -41,6 +41,7 @@ export interface MediaPlayerState {
   activeChannel: ActiveMediaChannel;
   musicViewMode: MediaPlayerViewMode;
   videoExpanded: boolean;
+  audioOnlyMode: boolean;
 
   // Compatibility projections reflecting activeChannel (used by TTS echo filter & legacy callers)
   queue: MediaTrackItem[];
@@ -113,6 +114,7 @@ function withProjection(
     activeChannel: effectiveChannel,
     musicViewMode,
     videoExpanded,
+    audioOnlyMode,
     queue: ch.queue,
     currentIndex: ch.currentIndex,
     currentTrack: ch.currentTrack,
@@ -125,6 +127,8 @@ function withProjection(
     searchNotice: ch.searchNotice,
   };
 }
+
+let audioOnlyMode = false;
 
 let state: MediaPlayerState = withProjection(emptyChannel(), emptyChannel(), null, 'closed', false);
 const stateListeners = new Set<(snap: MediaPlayerState) => void>();
@@ -484,6 +488,7 @@ export function playMusicTrackList(
   if (playable.length === 0) return null;
 
   beginMediaRequest();
+  audioOnlyMode = false;
   const safeIdx = Math.max(0, Math.min(playable.length - 1, startIndex));
   const track: MediaTrackItem = { ...playable[safeIdx], kind: 'music' };
 
@@ -532,6 +537,7 @@ export function playVideoTrackList(
   if (playable.length === 0) return null;
 
   beginMediaRequest();
+  audioOnlyMode = false;
   const safeIdx = Math.max(0, Math.min(playable.length - 1, startIndex));
   const track: MediaTrackItem = { ...playable[safeIdx], kind: 'movie' };
 
@@ -916,6 +922,13 @@ export function seekTo(seconds: number): void {
 
 export function setMediaViewMode(viewMode: MediaPlayerViewMode): void {
   state = withProjection(state.music, state.video, state.activeChannel, viewMode, state.videoExpanded);
+  emitState();
+}
+
+/** Keep the active audio engine alive while collapsing all visual player surfaces. */
+export function setAudioOnlyMode(enabled: boolean): void {
+  if (audioOnlyMode === enabled) return;
+  audioOnlyMode = enabled;
   emitState();
 }
 
