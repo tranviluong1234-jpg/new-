@@ -35,3 +35,10 @@ test('previous and next controls are disabled at playlist boundaries', () => {
 test('fullscreen controls are not interactive while hidden', () => {
   assert.match(source, /videoControlsVisible \? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'/);
 });
+
+test('nullable YouTube duration is normalized before range input arithmetic', () => {
+  assert.match(source, /const videoDurationSec = video\.durationSec \?\? 0/);
+  assert.match(source, /value=\{videoDurationSec > 0[\s\S]*?videoDurationSec\)/);
+  assert.match(source, /disabled=\{videoDurationSec <= 0\}/);
+  assert.doesNotMatch(source, /value=\{video\.durationSec > 0/);
+});

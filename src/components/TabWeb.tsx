@@ -859,6 +859,9 @@ export const TabWeb: React.FC<TabWebProps> = ({
   const video = playerState.video;
   const musicTrack = music.currentTrack;
   const videoTrack = video.currentTrack;
+  // YouTube duration is unknown until metadata is available; normalize null/undefined
+  // once so React range controls always receive a finite number.
+  const videoDurationSec = video.durationSec ?? 0;
   const hasMultipleMusic = music.queue.length > 1;
   const hasMultipleVideo = video.queue.length > 1;
 
@@ -1184,12 +1187,12 @@ export const TabWeb: React.FC<TabWebProps> = ({
                     data-vl-video-seek="true"
                     type="range"
                     min={0}
-                    max={Math.max(0, video.durationSec || 0)}
+                    max={Math.max(0, videoDurationSec)}
                     step={0.25}
-                    value={video.durationSec > 0
-                      ? Math.min(Math.max(0, video.currentTimeSec), video.durationSec)
+                    value={videoDurationSec > 0
+                      ? Math.min(Math.max(0, video.currentTimeSec), videoDurationSec)
                       : 0}
-                    disabled={!video.durationSec || video.durationSec <= 0}
+                    disabled={videoDurationSec <= 0}
                     onPointerDown={(event) => {
                       event.stopPropagation();
                       resetVideoControlsTimer();
