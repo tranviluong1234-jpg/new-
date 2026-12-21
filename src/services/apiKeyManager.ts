@@ -1,3 +1,4 @@
+import { Network } from '@capacitor/network';
 import { Preferences } from '@capacitor/preferences';
 import {
   AiProviderType,
@@ -7,7 +8,6 @@ import {
   Customer,
 } from '../types/app';
 import { getBridge, isNativeAndroid } from '../utils/capacitorBridge';
-import { checkInternetReachability } from './networkGuard';
 import {
   AI_MAX_TRANSIENT_RETRIES,
   AiErrorCategory,
@@ -25,7 +25,12 @@ export const ONLINE_AI_TIMEOUT_MS = 15000;
 const STORAGE_KEY = 'vl_api_key_manager_v1';
 
 export async function isNetworkConnected(): Promise<boolean> {
-  return checkInternetReachability();
+  try {
+    const status = await Network.getStatus();
+    return Boolean(status.connected);
+  } catch {
+    return typeof navigator === 'undefined' ? true : navigator.onLine;
+  }
 }
 
 export interface ProviderPreset {
@@ -352,97 +357,66 @@ function hasUsableStoredKeys(config: ApiKeyManagerConfig | null | undefined): bo
   return usableStoredKeyCount(config) > 0;
 }
 
-
-function mergeStoredApiKeyConfigs(
-  preferred: ApiKeyManagerConfig,
-  fallback: ApiKeyManagerConfig | null
-): ApiKeyManagerConfig {
-  const fallbackSlots = fallback?.slots || [];
-  const mergedSlots = preferred.slots.map((preferredSlot, index) => {
-    const fallbackSlot = fallbackSlots.find((slot) =>
-      slot.id === preferredSlot.id ||
-      (slot.provider === preferredSlot.provider && slot.slotIndex === preferredSlot.slotIndex)
-    );
-    return normalizeSlot({
-      ...(fallbackSlot || {}),
-      ...preferredSlot,
-      // Blank values in one storage backend must not erase a non-empty key in another.
-      apiKey: preferredSlot.apiKey.trim() || fallbackSlot?.apiKey.trim() || '',
-      model: preferredSlot.model.trim() || fallbackSlot?.model.trim() || AI_PROVIDER_PRESETS[preferredSlot.provider].defaultModel,
-      baseUrl: preferredSlot.baseUrl?.trim() || fallbackSlot?.baseUrl?.trim() || undefined,
-    }, index);
-  });
-
-  fallbackSlots.forEach((fallbackSlot) => {
-    const exists = mergedSlots.some((slot) =>
-      slot.id === fallbackSlot.id ||
-      (slot.provider === fallbackSlot.provider && slot.slotIndex === fallbackSlot.slotIndex)
-    );
-    if (!exists && mergedSlots.length < MAX_API_KEY_SLOTS) {
-      mergedSlots.push(normalizeSlot(fallbackSlot, mergedSlots.length));
-    }
-  });
-
-  return refreshStatusesInPlace({
-    routingMode: preferred.routingMode || fallback?.routingMode || 'priority',
-    cooldownMinutes: preferred.cooldownMinutes || fallback?.cooldownMinutes || 20,
-    roundRobinCursor: preferred.roundRobinCursor ?? fallback?.roundRobinCursor ?? 0,
-    slots: mergedSlots.slice(0, MAX_API_KEY_SLOTS),
-  });
-}
-
 export async function initApiKeyManagerVault(): Promise<ApiKeyManagerConfig> {
   const localCfg = loadApiKeyManagerConfig();
   if (hydratedFromNative) return localCfg;
   hydratedFromNative = true;
 
   const bridge = getBridge();
-  let secureCfg: ApiKeyManagerConfig | null = null;
-  let preferenceCfg: ApiKeyManagerConfig | null = null;
-
-  // Read each storage backend independently. A failure/empty value in one store
-  // must never prevent a valid key in another store from being hydrated.
   if (bridge?.loadSecureApiKeys) {
     try {
-      const result = await bridge.loadSecureApiKeys();
-      if (result?.payload?.trim().startsWith('{')) {
-        secureCfg = parseStoredApiKeyConfig(result.payload);
+      const res = await bridge.loadSecureApiKeys();
+      if (res?.payload && res.payload.trim().startsWith('{')) {
+        const secureCfg = parseStoredApiKeyConfig(res.payload);
+        if (!hasUsableStoredKeys(secureCfg) && !hasUsableStoredKeys(localCfg)) {
+          // Empty secure storage is not authoritative; continue to Preferences in case
+          // keys were saved there by an earlier app version.
+        } else {
+        // Older Android secure-vault records may contain an empty slot list. Never let
+        // that empty record overwrite real keys already present in WebView/Preferences.
+        const merged = usableStoredKeyCount(localCfg) > usableStoredKeyCount(secureCfg)
+          ? localCfg
+          : (secureCfg || localCfg);
+        const serialized = JSON.stringify(merged);
+        localStorage.setItem(STORAGE_KEY, serialized);
+        void Preferences.set({ key: STORAGE_KEY, value: serialized }).catch(() => {});
+        if (merged === localCfg && hasUsableStoredKeys(localCfg) && bridge?.saveSecureApiKeys) {
+          void bridge.saveSecureApiKeys({ payload: serialized }).catch(() => {});
+        }
+        listeners.forEach((cb) => cb(merged));
+        return merged;
+        }
       }
     } catch {
-      // Continue with Preferences and localStorage.
+      // Fall back to Preferences / localStorage below
     }
   }
 
   try {
     const prefRes = await Preferences.get({ key: STORAGE_KEY });
-    if (prefRes?.value?.trim().startsWith('{')) {
-      preferenceCfg = parseStoredApiKeyConfig(prefRes.value);
+    if (prefRes?.value && prefRes.value.trim().startsWith('{')) {
+      const prefCfg = parseStoredApiKeyConfig(prefRes.value);
+      const merged = usableStoredKeyCount(localCfg) > usableStoredKeyCount(prefCfg) ? localCfg : (prefCfg || localCfg);
+      const serialized = JSON.stringify(merged);
+      localStorage.setItem(STORAGE_KEY, serialized);
+      if (merged === localCfg && hasUsableStoredKeys(localCfg)) {
+        void Preferences.set({ key: STORAGE_KEY, value: serialized }).catch(() => {});
+        if (bridge?.saveSecureApiKeys) void bridge.saveSecureApiKeys({ payload: serialized }).catch(() => {});
+      }
+      listeners.forEach((cb) => cb(merged));
+      return merged;
+    }
+    if (localCfg.slots.length > 0) {
+      const serialized = JSON.stringify(localCfg);
+      void Preferences.set({ key: STORAGE_KEY, value: serialized }).catch(() => {});
+      if (bridge?.saveSecureApiKeys) {
+        await bridge.saveSecureApiKeys({ payload: serialized });
+      }
     }
   } catch {
-    // Preferences may be unavailable on web or during native startup.
+    // Fall back safely to local cache
   }
-
-  // Priority: current local UI state > encrypted vault > legacy Preferences.
-  // The merge is per slot and per field, so blank values cannot erase saved keys.
-  let merged = mergeStoredApiKeyConfigs(localCfg, secureCfg);
-  merged = mergeStoredApiKeyConfigs(merged, preferenceCfg);
-  const serialized = JSON.stringify(merged);
-
-  try {
-    localStorage.setItem(STORAGE_KEY, serialized);
-  } catch {
-    // Keep in-memory merged state even if browser storage is unavailable.
-  }
-  if (hasUsableStoredKeys(merged)) {
-    try { await Preferences.set({ key: STORAGE_KEY, value: serialized }); } catch { /* secure/local stores remain */ }
-    if (bridge?.saveSecureApiKeys) {
-      try { await bridge.saveSecureApiKeys({ payload: serialized }); } catch { /* other stores remain */ }
-    }
-  }
-  listeners.forEach((callback) => {
-    try { callback(merged); } catch { /* isolated subscriber */ }
-  });
-  return merged;
+  return localCfg;
 }
 
 export function subscribeApiKeyManager(cb: (cfg: ApiKeyManagerConfig) => void): () => void {
@@ -1071,11 +1045,14 @@ async function executeWithKeyRotationInternal(
   }
 
   let attempts = 0;
+  let transientRetries = 0;
   let lastClassified: ClassifiedAiError | undefined;
   let lastErrorMsg = '';
-  const retryCandidates: ApiKeySlot[] = [];
+  const retryQueue: ApiKeySlot[] = [...ordered];
+  let idx = 0;
 
-  const attemptProvider = async (slot: ApiKeySlot): Promise<UnifiedAiResponse> => {
+  while (retryQueue.length > 0) {
+    const slot = retryQueue[idx % retryQueue.length];
     attempts += 1;
     const startedAt = Date.now();
     const safeEndpoint = isNativeAndroid() && !getApiBaseUrl()
@@ -1108,52 +1085,47 @@ async function executeWithKeyRotationInternal(
         attempts,
         failoverOccurred: attempts > 1,
       };
-    } catch (error: unknown) {
-      const providerError = error instanceof ProviderCallError
-        ? error
-        : classifyError(0, error instanceof Error ? error.message : 'Lỗi không xác định', {
-            errorName: error instanceof Error ? error.name : '',
-            endpoint: safeEndpoint,
-          });
-      lastClassified = providerError.classified;
-      lastErrorMsg = `[Khe #${slot.slotIndex} ${AI_PROVIDER_PRESETS[slot.provider].name}] ${providerError.classified.userMessage}`;
+    } catch (err: unknown) {
+      const pErr =
+        err instanceof ProviderCallError
+          ? err
+          : classifyError(0, err instanceof Error ? err.message : 'Lỗi không xác định', {
+              errorName: err instanceof Error ? err.name : '',
+              endpoint: safeEndpoint,
+            });
+      lastClassified = pErr.classified;
+      lastErrorMsg = `[Khe #${slot.slotIndex} ${AI_PROVIDER_PRESETS[slot.provider].name}] ${pErr.classified.userMessage}`;
       logAiDiagnostic({
         provider: slot.provider,
         model: slot.model,
         endpoint: safeEndpoint,
-        httpStatus: providerError.statusCode,
-        category: providerError.category,
+        httpStatus: pErr.statusCode,
+        category: pErr.category,
         latencyMs: Date.now() - startedAt,
         attempt: attempts,
         ok: false,
-        message: providerError.classified.userMessage,
+        message: pErr.classified.userMessage,
       });
-      recordSlotOutcome(slot.id, { ok: false, err: providerError }, cfg.cooldownMinutes);
-      if (providerError.classified.retryable) retryCandidates.push(slot);
-      return Promise.reject(providerError);
-    }
-  };
 
-  // First pass always visits every configured provider exactly once. A bad key,
-  // HTTP 429, CORS failure or timeout in one provider cannot starve later providers.
-  for (const slot of ordered) {
-    try {
-      return await attemptProvider(slot);
-    } catch {
-      // Provider outcome is recorded above; continue to the next provider.
-    }
-  }
+      if (!pErr.classified.retryable) {
+        recordSlotOutcome(slot.id, { ok: false, err: pErr }, cfg.cooldownMinutes);
+        const rmIdx = retryQueue.findIndex((item) => item.id === slot.id);
+        if (rmIdx >= 0) {
+          retryQueue.splice(rmIdx, 1);
+          idx = 0;
+        }
+        continue;
+      }
 
-  // After every provider had a chance, retry only a bounded number of transient
-  // failures. Authentication/quota/request errors are never retried here.
-  const retryLimit = Math.min(AI_MAX_TRANSIENT_RETRIES, retryCandidates.length);
-  for (let retryIndex = 0; retryIndex < retryLimit; retryIndex += 1) {
-    const candidate = retryCandidates[retryIndex];
-    await delayWithBackoff(retryIndex + 1);
-    try {
-      return await attemptProvider(candidate);
-    } catch {
-      // Preserve the latest provider error and continue to the next retry candidate.
+      if (transientRetries < AI_MAX_TRANSIENT_RETRIES) {
+        transientRetries += 1;
+        idx += 1;
+        await delayWithBackoff(transientRetries);
+        continue;
+      }
+
+      recordSlotOutcome(slot.id, { ok: false, err: pErr }, cfg.cooldownMinutes);
+      break;
     }
   }
 
@@ -1248,7 +1220,6 @@ export async function executeUnifiedAssistantTurn(params: {
   totalDebt: number;
   stockCount: number;
   customers: Array<Pick<Customer, 'name' | 'phone'>>;
-  voicePersona?: string;
 }): Promise<{
   ok: true;
   reply: string;
@@ -1284,7 +1255,6 @@ Nguyên tắc trả lời:
 1. Hiểu trọn vẹn câu dài, câu nhiều ý và ngữ cảnh hội thoại gần đây.
 2. Trả lời tự nhiên bằng tiếng Việt mạch lạc, đi thẳng vào trọng tâm để đọc thành tiếng nghe dễ chịu; không lặp lại câu hỏi của người dùng và KHÔNG thêm câu sáo rỗng "Anh cần gì nữa không?".
 3. Chỉ hỏi lại ngắn gọn 1 ý khi thật sự thiếu dữ liệu để thực hiện lệnh. Nếu không làm được hoặc thiếu quyền/dữ liệu thì nói trung thực.
-${params.voicePersona === 'funny_girl_offline' ? `4. Phong cách Nữ hài hước: nhanh, lanh lợi, tỉnh rụi, dí dỏm kiểu phim hài Hồng Kông nhưng không bắt chước diễn viên cụ thể, không châm chọc khách hàng. Với nhắc nợ, đơn hàng và cảnh báo mưa, phải giữ nguyên tuyệt đối tên khách, số tiền, ngày giờ, địa chỉ và mức độ cảnh báo; nêu dữ kiện chính xác trước, chỉ ví von nhẹ ở phần phụ. Không tự thêm số liệu, không biến dự báo thành cảnh báo chắc chắn.` : ''}
 
 CHỈ trả về 1 JSON object hợp lệ (không markdown) với các khóa:
 - "reply": câu trả lời tiếng Việt tự nhiên, đầy đủ ý.
@@ -1388,9 +1358,9 @@ export interface LiveAiStatusSnapshot {
 
 let lastLiveAiStatus: LiveAiStatusSnapshot = {
   checking: false,
-  connected: true,
-  ok: true,
-  mode: 'online',
+  connected: typeof navigator === 'undefined' ? true : navigator.onLine,
+  ok: typeof navigator === 'undefined' ? true : navigator.onLine,
+  mode: typeof navigator === 'undefined' || navigator.onLine ? 'online' : 'offline',
   quotaExhausted: false,
   totalKeys: 1,
   activeKeyIndex: 1,
@@ -1524,7 +1494,7 @@ export async function probeOnlineAiConnectivity(options?: {
         checking: false,
         connected: true,
         ok: false,
-        mode: 'online',
+        mode: 'offline',
         quotaExhausted: classified.category === 'quota_exceeded',
         errorCategory: classified.category,
         httpStatus: classified.httpStatus,
@@ -1610,7 +1580,7 @@ export async function probeOnlineAiConnectivity(options?: {
         checking: false,
         connected: true,
         ok: false,
-        mode: 'online',
+        mode: 'offline',
         quotaExhausted: classified.category === 'quota_exceeded' || classified.category === 'missing_key',
         errorCategory: classified.category,
         httpStatus: classified.httpStatus,
@@ -1642,7 +1612,7 @@ export async function probeOnlineAiConnectivity(options?: {
         checking: false,
         connected: true,
         ok: false,
-        mode: 'online',
+        mode: 'offline',
         quotaExhausted: false,
         errorCategory: classified.category,
         httpStatus: classified.httpStatus,
@@ -1662,7 +1632,7 @@ export async function probeOnlineAiConnectivity(options?: {
     checking: false,
     connected: true,
     ok: false,
-    mode: 'online',
+    mode: 'offline',
     quotaExhausted: false,
     errorCategory: 'missing_key',
     httpStatus: 401,

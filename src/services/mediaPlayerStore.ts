@@ -6,6 +6,7 @@ import {
   MediaTrackItem,
   buildOfficialExternalOptions,
   openMediaExternalOption,
+  openMediaExternalOptionWithStatus,
   searchLegalMedia,
 } from './mediaSearchService';
 import { showFloatingToast } from './toastBus';
@@ -14,7 +15,6 @@ import {
   nativeClearMediaSession,
   nativePauseEmbeddedBrowserMedia,
   nativeUpdateMediaSession,
-  nativeStartMusicPlayback,
   isNativeAndroid,
 } from '../utils/capacitorBridge';
 
@@ -41,7 +41,6 @@ export interface MediaPlayerState {
   activeChannel: ActiveMediaChannel;
   musicViewMode: MediaPlayerViewMode;
   videoExpanded: boolean;
-  audioOnlyMode: boolean;
 
   // Compatibility projections reflecting activeChannel (used by TTS echo filter & legacy callers)
   queue: MediaTrackItem[];
@@ -114,7 +113,6 @@ function withProjection(
     activeChannel: effectiveChannel,
     musicViewMode,
     videoExpanded,
-    audioOnlyMode,
     queue: ch.queue,
     currentIndex: ch.currentIndex,
     currentTrack: ch.currentTrack,
@@ -128,8 +126,6 @@ function withProjection(
   };
 }
 
-let audioOnlyMode = false;
-
 let state: MediaPlayerState = withProjection(emptyChannel(), emptyChannel(), null, 'closed', false);
 const stateListeners = new Set<(snap: MediaPlayerState) => void>();
 const commandListeners = new Set<(cmd: MediaPlayerCommand) => void>();
@@ -138,14 +134,6 @@ let lastMediaSessionKey = '';
 let lastMediaSessionSentAtMs = 0;
 // Monotonic token prevents a slow media search from replacing a newer user command.
 let latestMediaRequestId = 0;
-const nativePrestartedTrackIds = new Set<string>();
-
-/** Marks a track whose NativeMusicPlaybackService start was already awaited by a lock-screen command. */
-export function consumeNativePrestartedTrack(trackId: string): boolean {
-  if (!trackId || !nativePrestartedTrackIds.has(trackId)) return false;
-  nativePrestartedTrackIds.delete(trackId);
-  return true;
-}
 
 function beginMediaRequest(): number {
   latestMediaRequestId += 1;
@@ -488,7 +476,6 @@ export function playMusicTrackList(
   if (playable.length === 0) return null;
 
   beginMediaRequest();
-  audioOnlyMode = false;
   const safeIdx = Math.max(0, Math.min(playable.length - 1, startIndex));
   const track: MediaTrackItem = { ...playable[safeIdx], kind: 'music' };
 
@@ -537,7 +524,6 @@ export function playVideoTrackList(
   if (playable.length === 0) return null;
 
   beginMediaRequest();
-  audioOnlyMode = false;
   const safeIdx = Math.max(0, Math.min(playable.length - 1, startIndex));
   const track: MediaTrackItem = { ...playable[safeIdx], kind: 'movie' };
 
@@ -600,12 +586,13 @@ export interface PlayOrSearchOutcome {
   chatReply: string;
   track?: MediaTrackItem;
   searchResult: MediaSearchResult;
+  pendingUnlock?: boolean;
 }
 
 export async function playOrSearchMedia(
   query: string,
   kind: MediaItemKind = 'music',
-  options?: { openSearchAutomatically?: boolean; searchOnlyMode?: boolean; openFull?: boolean; lockScreenMedia?: boolean }
+  options?: { openSearchAutomatically?: boolean; searchOnlyMode?: boolean; openFull?: boolean }
 ): Promise<PlayOrSearchOutcome> {
   const trimmed = query.trim();
   const requestId = beginMediaRequest();
@@ -635,7 +622,11 @@ export async function playOrSearchMedia(
     const firstOpt = result.externalOptions[0];
     if (options.openSearchAutomatically !== false && firstOpt) {
       audioTaskManager.markExternalAppOpened();
-      await openMediaExternalOption(firstOpt);
+      const externalResult = await openMediaExternalOptionWithStatus(firstOpt);
+      if (externalResult.pendingUnlock) {
+        const lockedMessage = 'Em chưa thể mở nhạc khi màn hình đang khóa. Anh mở khóa điện thoại giúp em nhé.';
+        return { status: 'opened_external_search', spokenReply: lockedMessage, chatReply: lockedMessage, searchResult: result, pendingUnlock: true };
+      }
       if (!isCurrentMediaRequest(requestId)) {
         return { status: 'empty', spokenReply: 'Đã có lệnh media mới hơn.', chatReply: 'Đã có lệnh media mới hơn.', searchResult: result };
       }
@@ -650,43 +641,11 @@ export async function playOrSearchMedia(
     };
   }
 
-  const playableItems = options?.lockScreenMedia && isNativeAndroid()
-    ? result.playableItems.filter((item) => Boolean(item.audioPreviewUrl && item.audioPreviewUrl.startsWith('https://')))
-    : result.playableItems;
-
-  if (playableItems.length > 0) {
-    // On the lock screen, never route a YouTube iframe into a hidden WebView.
-    // Start eligible direct audio through the native foreground service first.
-    if (options?.lockScreenMedia && isNativeAndroid() && kind === 'music') {
-      const nativeQueue = playableItems
-        .filter((item) => Boolean(item.audioPreviewUrl && item.audioPreviewUrl.startsWith('https://')))
-        .map((item) => ({
-          id: item.id,
-          title: item.title,
-          artist: item.artist,
-          audioPreviewUrl: item.audioPreviewUrl as string,
-          durationSec: item.durationSec,
-        }));
-      if (nativeQueue.length > 0) {
-        const nativeStart = await nativeStartMusicPlayback({
-          tracks: nativeQueue,
-          startIndex: 0,
-          volume: audioTaskManager.getEffectiveMediaVolume(),
-        });
-        if (!nativeStart.ok) {
-          const failure = `Android chưa cho phép khởi chạy dịch vụ nhạc nền khi màn hình khóa: ${nativeStart.error || 'không rõ nguyên nhân'}. Anh mở khóa rồi thử lại nhé.`;
-          console.error('[VL_LOCK_MUSIC] native_service_start_rejected', { error: nativeStart.error || 'unknown' });
-          showFloatingToast({ severity: 'error', title: 'Không bật được nhạc nền', message: failure });
-          return { status: 'empty', spokenReply: failure, chatReply: failure, searchResult: result };
-        }
-        nativePrestartedTrackIds.add(nativeQueue[0].id);
-      }
-    }
-
+  if (result.playableItems.length > 0) {
     const first =
       kind === 'movie'
-        ? playVideoTrackList(playableItems, 0)
-        : playMusicTrackList(playableItems, 0, {
+        ? playVideoTrackList(result.playableItems, 0)
+        : playMusicTrackList(result.playableItems, 0, {
             searchNotice: firstSourceNotice(result.playableItems[0]),
             viewMode: options?.openFull ? 'full' : 'mini',
           });
@@ -713,14 +672,16 @@ export async function playOrSearchMedia(
   const targetOpt = result.externalOptions[0];
   if (options?.openSearchAutomatically !== false && targetOpt) {
     audioTaskManager.markExternalAppOpened();
-    await openMediaExternalOption(targetOpt);
+    const externalResult = await openMediaExternalOptionWithStatus(targetOpt);
+    if (externalResult.pendingUnlock) {
+      const lockedMessage = 'Em chưa thể mở nhạc khi màn hình đang khóa. Anh mở khóa điện thoại giúp em nhé.';
+      return { status: 'opened_external_search', spokenReply: lockedMessage, chatReply: lockedMessage, searchResult: result, pendingUnlock: true };
+    }
     if (!isCurrentMediaRequest(requestId)) {
       return { status: 'empty', spokenReply: 'Đã có lệnh media mới hơn.', chatReply: 'Đã có lệnh media mới hơn.', searchResult: result };
     }
   }
-  const honestMsg = options?.lockScreenMedia
-    ? `Đã nhận lệnh "${trimmed}". Nguồn YouTube/iframe không thể phát trực tiếp trên màn hình khóa; yêu cầu được giữ lại để mở sau khi mở khóa.`
-    : `Đang mở kết quả tìm kiếm "${trimmed}" trên ${targetOpt?.label || 'YouTube'} vì chưa lấy được luồng phát trực tiếp trong ứng dụng.`;
+  const honestMsg = `Đang mở kết quả tìm kiếm "${trimmed}" trên ${targetOpt?.label || 'YouTube'} vì chưa lấy được luồng phát trực tiếp trong ứng dụng.`;
   showFloatingToast({
     severity: 'info',
     title: 'Chỉ mở liên kết tìm kiếm',
@@ -728,9 +689,7 @@ export async function playOrSearchMedia(
   });
   return {
     status: 'opened_external_search',
-    spokenReply: options?.lockScreenMedia
-      ? `Đã lưu yêu cầu ${trimmed}. YouTube sẽ mở sau khi anh mở khóa điện thoại.`
-      : `Đang mở kết quả tìm kiếm ${trimmed} trên YouTube.`,
+    spokenReply: `Đang mở kết quả tìm kiếm ${trimmed} trên YouTube.`,
     chatReply: honestMsg,
     searchResult: result,
   };
@@ -922,13 +881,6 @@ export function seekTo(seconds: number): void {
 
 export function setMediaViewMode(viewMode: MediaPlayerViewMode): void {
   state = withProjection(state.music, state.video, state.activeChannel, viewMode, state.videoExpanded);
-  emitState();
-}
-
-/** Keep the active audio engine alive while collapsing all visual player surfaces. */
-export function setAudioOnlyMode(enabled: boolean): void {
-  if (audioOnlyMode === enabled) return;
-  audioOnlyMode = enabled;
   emitState();
 }
 

@@ -8,7 +8,6 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.content.pm.ActivityInfo;
 import android.graphics.Color;
-import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Bundle;
@@ -30,8 +29,6 @@ public class MainActivity extends BridgeActivity {
     public static final String EXTRA_WAKE_WORD_DETECTED = "vl_wake_word_detected";
     public static final String EXTRA_WAKE_REMAINDER = "vl_wake_remainder";
     public static final String EXTRA_ASSISTANT_TRIGGER = "vl_assistant_trigger";
-    public static final String EXTRA_OPEN_ASSISTANT_VOICE = "open_assistant_voice";
-    public static final String EXTRA_VOICE_LISTEN = "voice_listen";
     public static final String EXTRA_SKIP_AUTO_LISTEN = "vl_skip_auto_listen";
     public static final String EXTRA_PENDING_VOICE_COMMAND = "vl_pending_voice_command";
     public static final String EXTRA_WAKE_SESSION_ID = "vl_wake_session_id";
@@ -44,89 +41,31 @@ public class MainActivity extends BridgeActivity {
     private static final String DEFAULT_NAV_BAR_HEX = "#F0F9FF";
 
     private Float originalVideoWindowBrightness = null;
-    private Integer originalVideoDecorFlags = null;
-    private Integer originalVideoCutoutMode = null;
-    private Integer originalVideoStatusBarColor = null;
-    private Integer originalVideoNavigationBarColor = null;
-    private Drawable originalVideoDecorBackground = null;
-    private boolean originalVideoDecorBackgroundCaptured = false;
-    private volatile boolean immersiveVideoModeActive = false;
 
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
     private final Runnable pendingStartServiceRunnable = this::startForegroundServiceOnlyIfMicGranted;
 
+
+    /** Hide Android system bars while the in-app video player is fullscreen. */
     public void setImmersiveVideoMode(boolean enabled) {
         runOnUiThread(() -> {
             try {
                 Window window = getWindow();
                 if (window == null) return;
-                View decor = window.getDecorView();
-                WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(window, decor);
+                WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(window, window.getDecorView());
+                if (controller == null) return;
                 if (enabled) {
-                    immersiveVideoModeActive = true;
-                    View contentView = findViewById(android.R.id.content);
-                    if (contentView != null) {
-                        contentView.setPadding(0, 0, 0, 0);
-                        ViewCompat.requestApplyInsets(contentView);
-                    }
-                    if (originalVideoDecorFlags == null) originalVideoDecorFlags = decor.getSystemUiVisibility();
-                    if (originalVideoStatusBarColor == null) originalVideoStatusBarColor = window.getStatusBarColor();
-                    if (originalVideoNavigationBarColor == null) originalVideoNavigationBarColor = window.getNavigationBarColor();
-                    if (!originalVideoDecorBackgroundCaptured) { originalVideoDecorBackground = decor.getBackground(); originalVideoDecorBackgroundCaptured = true; }
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && originalVideoCutoutMode == null) {
-                        originalVideoCutoutMode = window.getAttributes().layoutInDisplayCutoutMode;
-                    }
-                    WindowCompat.setDecorFitsSystemWindows(window, false);
-                    window.setStatusBarColor(Color.BLACK);
-                    window.setNavigationBarColor(Color.BLACK);
-                    decor.setBackgroundColor(Color.BLACK);
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                        WindowManager.LayoutParams params = window.getAttributes();
-                        params.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
-                        window.setAttributes(params);
-                    }
-                    decor.setSystemUiVisibility(
-                        View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                            | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                            | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-                            | View.SYSTEM_UI_FLAG_FULLSCREEN
-                            | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                            | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                    );
-                    if (controller != null) {
-                        controller.hide(WindowInsetsCompat.Type.statusBars() | WindowInsetsCompat.Type.navigationBars());
-                        controller.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
-                    }
+                    controller.hide(WindowInsetsCompat.Type.statusBars() | WindowInsetsCompat.Type.navigationBars());
+                    controller.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
                 } else {
-                    if (controller != null) controller.show(WindowInsetsCompat.Type.statusBars() | WindowInsetsCompat.Type.navigationBars());
-                    decor.setSystemUiVisibility(originalVideoDecorFlags != null ? originalVideoDecorFlags : View.SYSTEM_UI_FLAG_VISIBLE);
-                    // MainActivity uses edge-to-edge layout outside fullscreen too.
-                    WindowCompat.setDecorFitsSystemWindows(window, false);
-                    if (originalVideoStatusBarColor != null) window.setStatusBarColor(originalVideoStatusBarColor);
-                    if (originalVideoNavigationBarColor != null) window.setNavigationBarColor(originalVideoNavigationBarColor);
-                    if (originalVideoDecorBackgroundCaptured) decor.setBackground(originalVideoDecorBackground);
-                    immersiveVideoModeActive = false;
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && originalVideoCutoutMode != null) {
-                        WindowManager.LayoutParams params = window.getAttributes();
-                        params.layoutInDisplayCutoutMode = originalVideoCutoutMode;
-                        window.setAttributes(params);
-                    }
-                    originalVideoDecorFlags = null;
-                    originalVideoCutoutMode = null;
-                    originalVideoStatusBarColor = null;
-                    originalVideoNavigationBarColor = null;
-                    originalVideoDecorBackground = null;
-                    originalVideoDecorBackgroundCaptured = false;
-                    View contentView = findViewById(android.R.id.content);
-                    if (contentView != null) ViewCompat.requestApplyInsets(contentView);
+                    controller.show(WindowInsetsCompat.Type.statusBars() | WindowInsetsCompat.Type.navigationBars());
                 }
-            } catch (Throwable error) {
-                android.util.Log.w("ViLuongVideo", "Could not update immersive video mode", error);
+            } catch (Throwable ignored) {
             }
         });
     }
 
-    /** Lock landscape for the in-app fullscreen video controls, or restore sensor orientation. */
+    /** Lock landscape for fullscreen video controls, or restore sensor orientation. */
     public void setVideoOrientationMode(String mode) {
         runOnUiThread(() -> {
             try {
@@ -149,7 +88,9 @@ public class MainActivity extends BridgeActivity {
                 getContentResolver(), android.provider.Settings.System.SCREEN_BRIGHTNESS, 255
             );
             return Math.max(1, Math.min(100, Math.round(systemValue * 100f / 255f)));
-        } catch (Throwable ignored) { return 100; }
+        } catch (Throwable ignored) {
+            return 100;
+        }
     }
 
     public void setVideoScreenBrightnessPercent(int percent) {
@@ -161,7 +102,8 @@ public class MainActivity extends BridgeActivity {
                 if (originalVideoWindowBrightness == null) originalVideoWindowBrightness = params.screenBrightness;
                 params.screenBrightness = Math.max(1, Math.min(100, percent)) / 100f;
                 window.setAttributes(params);
-            } catch (Throwable ignored) { }
+            } catch (Throwable ignored) {
+            }
         });
     }
 
@@ -174,7 +116,8 @@ public class MainActivity extends BridgeActivity {
                 params.screenBrightness = originalVideoWindowBrightness;
                 window.setAttributes(params);
                 originalVideoWindowBrightness = null;
-            } catch (Throwable ignored) { }
+            } catch (Throwable ignored) {
+            }
         });
     }
 
@@ -295,10 +238,6 @@ public class MainActivity extends BridgeActivity {
             if (contentView != null) {
                 contentView.setBackgroundColor(Color.TRANSPARENT);
                 ViewCompat.setOnApplyWindowInsetsListener(contentView, (view, windowInsets) -> {
-                    if (immersiveVideoModeActive) {
-                        view.setPadding(0, 0, 0, 0);
-                        return WindowInsetsCompat.CONSUMED;
-                    }
                     Insets sysInsets = windowInsets.getInsets(
                         WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()
                     );
@@ -328,25 +267,9 @@ public class MainActivity extends BridgeActivity {
             boolean isSystemAssistAction = Intent.ACTION_ASSIST.equals(action)
                 || Intent.ACTION_VOICE_COMMAND.equals(action);
             boolean hasLockWakeExtra = intent != null && intent.getBooleanExtra(EXTRA_LOCK_SCREEN_WAKE, false);
-            boolean voiceDeepLink = false;
-            if (intent != null && intent.getData() != null) {
-                android.net.Uri data = intent.getData();
-                voiceDeepLink = "viluong".equalsIgnoreCase(data.getScheme())
-                        && "assistant".equalsIgnoreCase(data.getHost())
-                        && "voice".equalsIgnoreCase(data.getPath() != null
-                                ? data.getPath().replaceFirst("^/", "") : "")
-                        && "1".equals(data.getQueryParameter("voice_listen"));
-            }
-            boolean isWidgetVoice = intent != null && (
-                    intent.getBooleanExtra(EXTRA_OPEN_ASSISTANT_VOICE, false)
-                    || intent.getBooleanExtra(EXTRA_VOICE_LISTEN, false)
-                    || voiceDeepLink
-                ) && ("widget_mic".equals(intent.getStringExtra("trigger_source"))
-                    || (intent.getData() != null
-                        && "widget_mic".equals(intent.getData().getQueryParameter("source"))));
             boolean isLocked = isKeyguardCurrentlyLocked();
 
-            if (hasLockWakeExtra || isSystemAssistAction || isWidgetVoice) {
+            if (hasLockWakeExtra || isSystemAssistAction) {
                 String triggerSource = intent.getStringExtra(EXTRA_ASSISTANT_TRIGGER);
                 if (triggerSource == null || triggerSource.trim().isEmpty()) {
                     if (Intent.ACTION_ASSIST.equals(action)) {
@@ -366,8 +289,8 @@ public class MainActivity extends BridgeActivity {
 
                 String pendingVoiceCmd = intent.getStringExtra(EXTRA_PENDING_VOICE_COMMAND);
                 long wakeSessionId = intent.getLongExtra(EXTRA_WAKE_SESSION_ID, 0L);
-                boolean skipAutoListen = !isWidgetVoice && (intent.getBooleanExtra(EXTRA_SKIP_AUTO_LISTEN, false)
-                    || AudioCoordinator.getInstance(this).isBackgroundBubbleMicOwned());
+                boolean skipAutoListen = intent.getBooleanExtra(EXTRA_SKIP_AUTO_LISTEN, false)
+                    || AudioCoordinator.getInstance(this).isBackgroundBubbleMicOwned();
 
                 setLockScreenOverlayActive(isLocked);
 
@@ -382,18 +305,10 @@ public class MainActivity extends BridgeActivity {
                     return;
                 }
 
-                // A direct tap on the widget mic is an explicit user action, not a
-                // passive wake-word event; it must work even when background wake is off.
-                boolean wakeDetected = isWidgetVoice || (!skipAutoListen && (
-                    isSystemAssistAction || intent.getBooleanExtra(EXTRA_WAKE_WORD_DETECTED, false)
-                ));
-                if (isWidgetVoice && checkSelfPermission(Manifest.permission.RECORD_AUDIO)
-                        != PackageManager.PERMISSION_GRANTED) {
-                    wakeDetected = false;
-                    android.widget.Toast.makeText(this,
-                            "Vui lòng cấp quyền micro để dùng trợ lý giọng nói.",
-                            android.widget.Toast.LENGTH_LONG).show();
-                }
+                boolean wakeDetected = !skipAutoListen && (
+                    isSystemAssistAction
+                        || intent.getBooleanExtra(EXTRA_WAKE_WORD_DETECTED, false)
+                );
                 String wakeRemainder = intent.getStringExtra(EXTRA_WAKE_REMAINDER);
                 if (wakeRemainder == null || wakeRemainder.trim().isEmpty()) {
                     wakeRemainder = intent.getStringExtra(SearchManager.QUERY);
@@ -588,11 +503,6 @@ public class MainActivity extends BridgeActivity {
     public void onResume() {
         super.onResume();
         try {
-            WeatherCalendarWidgetProvider.refreshWeather(this);
-        } catch (Exception error) {
-            android.util.Log.d("ViLuongMainActivity", "Widget weather refresh deferred: " + error.getMessage());
-        }
-        try {
             configurePreferredRefreshRate();
         } catch (Exception e) {
             android.util.Log.d("ViLuongMainActivity", "Refresh-rate preference unavailable: " + e.getMessage());
@@ -627,25 +537,6 @@ public class MainActivity extends BridgeActivity {
             EmbeddedBrowserManager.getInstance().onActivityResume();
         } catch (Exception ignored) {
         }
-    }
-
-    /**
-     * Notify the in-app YouTube player before the Activity is backgrounded.
-     * This is earlier than appStateChange/onStop and gives the JS player a chance
-     * to pause its iframe before handing playback to the official YouTube app.
-     */
-    @Override
-    public void onUserLeaveHint() {
-        try {
-            if (getBridge() != null && getBridge().getWebView() != null) {
-                getBridge().getWebView().evaluateJavascript(
-                    "window.dispatchEvent(new Event('vlAppUserLeaveHint'));",
-                    null
-                );
-            }
-        } catch (Exception ignored) {
-        }
-        super.onUserLeaveHint();
     }
 
     @Override

@@ -45,13 +45,22 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
-                android:text="CN, 20/12 · AL 11/12"
+                android:text="CN, 20/12 · Âm lịch Việt Nam · offline"
                 android:textColor="#F8FAFC"
                 android:textSize="10sp"
                 android:textStyle="bold"
-                android:maxLines="1"
+                android:maxLines="2"
                 android:ellipsize="end" />
-            
+            <TextView
+                android:id="@+id/widget_lunar"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:text="✿ Âm lịch &amp; ngày lễ Việt Nam · ÂL 11/11"
+                android:textColor="#FFF1B8"
+                android:textSize="9sp"
+                android:maxLines="2"
+                android:ellipsize="end" />
         </LinearLayout>
 
         <FrameLayout
@@ -76,23 +85,10 @@
                 android:layout_height="wrap_content"
                 android:layout_gravity="bottom|center_horizontal"
                 android:gravity="center"
-                android:text="28°C · Mây rải rác"
+                android:text="28° · Có mây"
                 android:textColor="#FFFFFF"
-                android:textSize="8sp"
+                android:textSize="9sp"
                 android:textStyle="bold"
-                android:maxLines="1"
-                android:ellipsize="end" android:layout_marginBottom="17dp" android:layout_marginEnd="15dp" />
-            <TextView
-                android:id="@+id/widget_weather_location"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_gravity="bottom|center_horizontal"
-                android:gravity="center"
-                android:layout_marginBottom="4dp"
-                android:layout_marginEnd="15dp"
-                android:text="Bình Tân"
-                android:textColor="#DCEBFF"
-                android:textSize="7sp"
                 android:maxLines="1"
                 android:ellipsize="end" />
         </FrameLayout>
@@ -131,5 +127,15 @@
             android:contentDescription="Mở trợ lý giọng nói" />
     </LinearLayout>
 
-    
+    <TextView
+        android:id="@+id/widget_style"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="3dp"
+        android:text="Ngang cổ điển · Classic 3D"
+        android:textColor="#FFFFFF"
+        android:textSize="10sp"
+        android:textStyle="bold"
+        android:maxLines="1"
+        android:ellipsize="end" />
 </LinearLayout>

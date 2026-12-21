@@ -1,10 +1,8 @@
-import { withActionTimeout } from '../utils/asyncActionGuard';
 import { App as CapApp } from '@capacitor/app';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { VIETNAMESE_BANKS } from '../data/banks';
 import {
   AppSettings,
-  AssistantPlaceCard,
   BankAccountSaved,
   ChatMessage,
   Customer,
@@ -19,6 +17,7 @@ import {
 } from '../types/app';
 import {
   attachDoubleShakeListener,
+  buildPlaceCardsFromQuery,
   buildShoppingItemsForProduct,
   canPlayAnyTingNow,
   createAmbientNoiseMonitor,
@@ -38,8 +37,6 @@ import {
   stripAccentsLower,
 } from '../utils/assistantEngine';
 import { getEffectiveGeminiKey } from '../services/serviceKeys';
-import { collectLocalDatabase, downloadLocalExport, serializeDatabaseToCsv, serializeDatabaseToJson } from '../services/googleDriveSync';
-import { routeLocalCommand } from '../utils/localCommandRouter';
 import {
   BackgroundAssistantStatusSnapshot,
   createUnifiedSpeechRecCtor,
@@ -55,18 +52,6 @@ import {
   nativeRequestRingerPolicyAccess,
   nativeOpenWifiPanel,
   nativeOpenBluetoothSettings,
-  nativeGetBluetoothStatus,
-  nativeGetWifiStatus,
-  nativeOpenSystemSettings,
-  nativeGetSystemVolume,
-  nativeSetSystemVolume,
-  nativeSetDeviceAlarm,
-  nativeSetDeviceTimer,
-  nativeOpenClockScreen,
-  nativeOpenHomeScreen,
-  nativeOpenExternalUrl,
-  nativeSetPocketDetectionConfig,
-  nativeSaveBinaryFileToDevice,
   nativeStopAssistantSpeechOnly,
   nativeRequestEnableBluetooth,
   nativeOpenSmsComposer,
@@ -125,8 +110,6 @@ import {
 } from '../services/audioTaskManager';
 import {
   closeAndStopMedia,
-  getMediaPlayerState,
-  seekTo,
   nextTrack,
   openCurrentInExternal,
   pauseMedia,
@@ -184,7 +167,6 @@ interface TabAssistantProps {
   onReadSingleNotification: (item: NotificationItem) => void;
   learnedHabits?: LearnedHabits | null;
   externalCommand?: string | null;
-  externalCommandFromLockScreen?: boolean;
   onConsumeExternalCommand?: () => void;
   onReportAppError?: (kind: GlobalErrorAlert['kind'], customMsg?: string) => void;
   onOpenSettingsApiKeyGuide?: () => void;
@@ -337,7 +319,6 @@ export const TabAssistant: React.FC<TabAssistantProps> = ({
   onReadSingleNotification,
   learnedHabits,
   externalCommand,
-  externalCommandFromLockScreen = false,
   onConsumeExternalCommand,
   onReportAppError,
   onOpenSettingsApiKeyGuide,
@@ -604,18 +585,14 @@ export const TabAssistant: React.FC<TabAssistantProps> = ({
   }, [settings.shakeAndPowerFallbackEnabled, settings.assistantEnabled, micPaused, pocketPaused]);
 
   useEffect(() => {
-    if (!externalCommand || !externalCommand.trim()) return;
-    // Do not consume-and-drop a lock-screen command while another turn is busy.
-    // `loading` is a dependency so the queued command runs as soon as the handler is free.
-    if (loading) return;
-    const cmd = externalCommand;
-    const fromLockScreen = externalCommandFromLockScreen;
-    onConsumeExternalCommand?.();
-    initiatedByVoiceRef.current = true;
-    userManuallyStoppedMicRef.current = false;
-    console.info('[VL_LOCK_MUSIC] command_dispatched', { fromLockScreen, command: cmd });
-    void handleSend(cmd, { source: 'voice', lockScreenMedia: fromLockScreen, forceVoiceFeedback: fromLockScreen });
-  }, [externalCommand, externalCommandFromLockScreen, loading]);
+    if (externalCommand && externalCommand.trim()) {
+      const cmd = externalCommand;
+      onConsumeExternalCommand?.();
+      initiatedByVoiceRef.current = true;
+      userManuallyStoppedMicRef.current = false;
+      void handleSend(cmd, { source: 'voice' });
+    }
+  }, [externalCommand]);
 
   const applyAudioDucking = (duck: boolean, pauseTemporarily = false) => {
     if (duck) {
@@ -953,15 +930,13 @@ export const TabAssistant: React.FC<TabAssistantProps> = ({
     title: string,
     artist: string,
     kind: 'music' | 'movie' = 'music',
-    searchOnlyMode = false,
-    lockScreenMedia = false
+    searchOnlyMode = false
   ) => {
     const query = `${title} ${artist}`.trim();
     return playOrSearchMedia(query, kind, {
       searchOnlyMode,
       openSearchAutomatically: true,
       openFull: kind === 'movie',
-      lockScreenMedia,
     });
   };
 
@@ -1210,10 +1185,10 @@ export const TabAssistant: React.FC<TabAssistantProps> = ({
 
   const handleSend = async (
     overrideText?: string,
-    sendOpts?: { source?: 'voice' | 'text'; lockScreenMedia?: boolean; forceVoiceFeedback?: boolean }
+    sendOpts?: { source?: 'voice' | 'text' }
   ) => {
     const text = (overrideText ?? input).trim();
-    if (!text || (loading && !sendOpts?.forceVoiceFeedback) || (!settings.assistantEnabled && !sendOpts?.forceVoiceFeedback)) return;
+    if (!text || loading || !settings.assistantEnabled) return;
     const dedupeSig = stripAccentsLower(text);
     if (inFlightSendKeyRef.current === dedupeSig) return;
     inFlightSendKeyRef.current = dedupeSig;
@@ -1277,34 +1252,6 @@ export const TabAssistant: React.FC<TabAssistantProps> = ({
           actionSummary: 'Kết thúc tra xổ số',
         });
         if (settings.assistantReadAloud) speakAndGlow(stopLotMsg, false);
-        return;
-      }
-
-      const replayLotteryRequest = /doc lai (?:ket qua )?xo so|doc du giai|doc lai day du ket qua xo so/.test(lowerClean);
-      if (replayLotteryRequest) {
-        const savedLotteryMessage = [...messages].reverse().find((message) =>
-          message.lotteryResult?.status === 'available' && (message.lotteryResult.prizes?.length || 0) > 0
-        );
-        const savedResult = savedLotteryMessage?.lotteryResult;
-        if (savedResult?.prizes?.length) {
-          const station = savedResult.station?.name || savedResult.stationName || 'đài đã tra cứu';
-          const prizeText = savedResult.prizes.map((prize) => `${prize.label}: ${prize.numbers.join(', ')}`).join('\n');
-          const replayText = `Kết quả xổ số ${station}${savedResult.displayDate ? ` ngày ${savedResult.displayDate}` : ''}:\n${prizeText}`;
-          const replaySpeech = sanitizeTextForTts(`Đọc lại đầy đủ kết quả xổ số ${station}. ${savedResult.prizes.map((prize) => `${prize.label}: ${prize.numbers.join(', ')}.`).join(' ')}`, 1600);
-          onAddMessage({
-            id: `msg-${Date.now()}-lot-replay`,
-            role: 'assistant',
-            text: replayText,
-            timestamp: new Date().toISOString(),
-            lotteryResult: savedResult,
-            actionSummary: 'Đọc lại kết quả xổ số đã lưu – ngoại tuyến',
-          });
-          if (settings.assistantReadAloud) speakAndGlow(replaySpeech, false);
-        } else {
-          const noSavedResult = 'Em chưa có bảng kết quả xổ số đã lưu trong cuộc trò chuyện để đọc lại. Anh cần tra cứu kết quả mới; việc tra cứu cần Internet nhưng không cần API Key AI.';
-          onAddMessage({ id: `msg-${Date.now()}-lot-replay-empty`, role: 'assistant', text: noSavedResult, timestamp: new Date().toISOString() });
-          if (settings.assistantReadAloud) speakAndGlow(noSavedResult, false);
-        }
         return;
       }
 
@@ -1415,398 +1362,6 @@ export const TabAssistant: React.FC<TabAssistantProps> = ({
           if (settings.assistantReadAloud) speakAndGlow(netMsg, false);
         } finally {
           setLoading(false);
-        }
-        return;
-      }
-
-      // Local Command Router is evaluated before any AI/API-key branch. It handles
-      // deterministic device, clock, notification and app commands entirely offline.
-      const routedCommand = routeLocalCommand(text);
-      if (routedCommand.type !== 'none') {
-        let reply = '';
-        let speech = '';
-        try {
-          switch (routedCommand.type) {
-            case 'alarm': {
-              const result = await nativeSetDeviceAlarm({
-                hour: routedCommand.hour,
-                minute: routedCommand.minute,
-                message: routedCommand.label,
-                dayOffset: routedCommand.dayOffset,
-                weekday: routedCommand.weekday,
-              });
-              const timeLabel = `${String(routedCommand.hour).padStart(2, '0')}:${String(routedCommand.minute).padStart(2, '0')}`;
-              if (result.ok && result.requested) {
-                if (routedCommand.weekday) {
-                  reply = `Đã gửi lệnh đặt báo thức ${timeLabel}, lặp lại theo thứ ${routedCommand.weekday === 1 ? 'Chủ nhật' : routedCommand.weekday}. Anh kiểm tra trong Đồng hồ nhé.`;
-                } else if (routedCommand.dayOffset === 1) {
-                  reply = `Đã mở Đồng hồ với giờ ${timeLabel} và nhãn Ngày mai. Android ACTION_SET_ALARM không có trường ngày một lần riêng biệt, nên em mở màn hình xác nhận thay vì âm thầm đặt nhầm sang hôm nay; anh chọn đúng ngày mai rồi xác nhận trong Đồng hồ nhé.`;
-                } else {
-                  reply = `Đã gửi lệnh đặt báo thức ${timeLabel} sang Đồng hồ.`;
-                }
-              } else {
-                reply = `Chưa gửi được lệnh đặt báo thức: ${result.error || 'Android không mở được ứng dụng Đồng hồ.'}`;
-              }
-              const spokenHour = routedCommand.hour % 12 || 12;
-              const period = routedCommand.hour === 0 ? 'đêm' : routedCommand.hour === 12 ? 'trưa' : routedCommand.hour < 12 ? 'sáng' : routedCommand.hour < 18 ? 'chiều' : 'tối';
-              speech = result.ok && result.requested
-                ? routedCommand.dayOffset === 1
-                  ? `Đã mở Đồng hồ để xác nhận báo thức ${spokenHour} giờ${routedCommand.minute ? ` ${routedCommand.minute} phút` : ''} ${period} ngày mai.`
-                  : `Đã gửi yêu cầu báo thức lúc ${routedCommand.hour} giờ${routedCommand.minute ? ` ${routedCommand.minute} phút` : ''}.`
-                : reply;
-              break;
-            }
-            case 'timer': {
-              const result = await nativeSetDeviceTimer({ seconds: routedCommand.seconds, message: routedCommand.label });
-              const totalMinutes = Math.floor(routedCommand.seconds / 60);
-              const remainSeconds = routedCommand.seconds % 60;
-              const duration = totalMinutes > 0
-                ? `${totalMinutes} phút${remainSeconds ? ` ${remainSeconds} giây` : ''}`
-                : `${remainSeconds} giây`;
-              reply = result.ok && result.requested
-                ? `Đã gửi lệnh hẹn giờ ${duration} sang Đồng hồ.`
-                : `Chưa hẹn giờ được: ${result.error || 'Không mở được Đồng hồ.'}`;
-              speech = reply;
-              break;
-            }
-            case 'clock_open': {
-              const opened = await nativeOpenClockScreen(routedCommand.screen);
-              reply = opened
-                ? `Đã mở Đồng hồ${routedCommand.screen === 'alarms' ? ' – Báo thức' : routedCommand.screen === 'timers' ? ' – Hẹn giờ' : ' – Bấm giờ'}.`
-                : 'Không mở được màn hình Đồng hồ trên thiết bị này.';
-              speech = reply;
-              break;
-            }
-            case 'clock_manage': {
-              const opened = await nativeOpenClockScreen(routedCommand.screen);
-              reply = opened
-                ? `Đã mở danh sách ${routedCommand.screen === 'timers' ? 'hẹn giờ' : 'báo thức'}. Anh chọn mục cần ${routedCommand.action === 'snooze' ? 'báo lại' : 'hủy/tắt'} trong Đồng hồ nhé; Android không cho ứng dụng khác sửa trực tiếp báo thức của ứng dụng Đồng hồ.`
-                : `Không mở được danh sách ${routedCommand.screen === 'timers' ? 'hẹn giờ' : 'báo thức'}.`;
-              speech = reply;
-              break;
-            }
-            case 'read_notifications': {
-              let items = [...notifications].sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
-              if (routedCommand.app) {
-                const appMatch = (item: NotificationItem) => {
-                  const name = stripAccentsLower(`${item.appName} ${item.packageName}`);
-                  if (routedCommand.app === 'zalo') return name.includes('zalo');
-                  if (routedCommand.app === 'acb') return name.includes('acb');
-                  if (routedCommand.app === 'bank') return /bank|ngan hang|vcb|vietcombank|mbbank|techcombank|bidv|agribank|vietin/.test(name);
-                  if (routedCommand.app === 'sms') return /sms|messaging|tin nhan|message/.test(name);
-                  if (routedCommand.app === 'facebook') return name.includes('facebook');
-                  return name.includes('messenger');
-                };
-                items = items.filter(appMatch);
-              }
-              if (routedCommand.sender) {
-                const senderQuery = stripAccentsLower(routedCommand.sender);
-                items = items.filter((item) => stripAccentsLower(item.sender).includes(senderQuery));
-              }
-              // Deduplicate repeated notification snapshots before choosing the newest items.
-              const seenNotificationKeys = new Set<string>();
-              items = items.filter((item) => {
-                const key = `${stripAccentsLower(item.appName)}|${stripAccentsLower(item.sender)}|${stripAccentsLower(item.message)}`;
-                if (seenNotificationKeys.has(key)) return false;
-                seenNotificationKeys.add(key);
-                return true;
-              }).slice(0, routedCommand.limit);
-              if (!items.length) {
-                reply = routedCommand.app || routedCommand.sender
-                  ? 'Em chưa tìm thấy thông báo phù hợp trong dữ liệu đã nhận trên máy.'
-                  : 'Hiện chưa có thông báo nào được lưu để đọc lại.';
-                speech = reply;
-              } else {
-                const contentLines = items.map((item, index) => {
-                  const time = new Date(item.timestamp).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' });
-                  return `${index + 1}. ${time} – ${item.appName}${item.sender ? `, ${item.sender}` : ''}: ${item.message}`;
-                });
-                reply = `${routedCommand.summary ? 'Tóm tắt' : 'Đọc lại'} ${items.length} thông báo gần nhất:\n${contentLines.join('\n')}`;
-                speech = `Có ${items.length} thông báo. ` + items.slice(0, 10).map((item, index) =>
-                  `Tin ${index + 1}, từ ${item.appName}${item.sender ? `, ${item.sender}` : ''}. ${item.message}`
-                ).join(' ');
-              }
-              break;
-            }
-            case 'stop_notification_reading':
-              audioTaskManager.cancelNotificationReading(true);
-              reply = 'Đã dừng đọc thông báo.';
-              speech = reply;
-              break;
-            case 'open_setting': {
-              if (routedCommand.setting === 'wifi' && routedCommand.operation === 'status') {
-                const state = await nativeGetWifiStatus();
-                reply = state?.supported
-                  ? `Wi-Fi hiện ${state.enabled ? 'đang bật' : 'đang tắt'}.`
-                  : 'Chưa đọc được trạng thái Wi-Fi; em mở bảng Wi-Fi để anh kiểm tra.';
-                if (!state?.supported) await nativeOpenWifiPanel();
-              } else if (routedCommand.setting === 'wifi') {
-                const opened = await nativeOpenWifiPanel();
-                reply = opened
-                  ? `Đã mở bảng Wi-Fi. Android/MagicOS yêu cầu anh xác nhận thao tác ${routedCommand.operation === 'enable' ? 'bật' : routedCommand.operation === 'disable' ? 'tắt' : 'kiểm tra'} tại hệ thống.`
-                  : 'Không mở được bảng Wi-Fi; anh mở Cài đặt > Wi-Fi để thao tác.';
-              } else if (routedCommand.setting === 'bluetooth' && routedCommand.operation === 'status') {
-                const state = await nativeGetBluetoothStatus();
-                reply = state?.supported
-                  ? `Bluetooth hiện ${state.enabled ? 'đang bật' : 'đang tắt'}.`
-                  : 'Chưa đọc được trạng thái Bluetooth; em mở cài đặt Bluetooth.';
-                if (!state?.supported) await nativeOpenBluetoothSettings();
-              } else if (routedCommand.setting === 'bluetooth' && routedCommand.operation === 'enable') {
-                const state = await nativeRequestEnableBluetooth();
-                reply = state?.enabled ? 'Bluetooth đang bật.'
-                  : state?.requested ? 'Android đã hiện yêu cầu bật Bluetooth; anh xác nhận trên hộp thoại hệ thống nhé.'
-                  : state?.permissionRequired ? 'Cần cấp quyền Thiết bị ở gần cho Bluetooth. Em mở trang Bluetooth để anh kiểm tra.'
-                  : 'Không bật được Bluetooth trực tiếp; em mở cài đặt Bluetooth để anh bật.';
-                if (!state?.enabled && !state?.requested) await nativeOpenBluetoothSettings();
-              } else if (routedCommand.setting === 'bluetooth') {
-                const opened = await nativeOpenBluetoothSettings();
-                reply = opened ? 'Đã mở cài đặt Bluetooth. Android yêu cầu anh xác nhận khi tắt Bluetooth.' : 'Không mở được cài đặt Bluetooth.';
-              } else {
-                const result = await nativeOpenSystemSettings(routedCommand.setting);
-                const label: Record<string, string> = {
-                  mobile_data: 'Dữ liệu di động', hotspot: 'Điểm phát sóng', airplane: 'Chế độ máy bay',
-                  nfc: 'NFC', location: 'Định vị', battery_saver: 'Tiết kiệm pin', dnd: 'Không làm phiền',
-                  auto_rotate: 'Tự động xoay', always_on_display: 'Màn hình luôn bật', night_mode: 'Chế độ ban đêm',
-                  auto_brightness: 'Độ sáng tự động', general: 'Cài đặt chung', google_accounts: 'Tài khoản Google',
-                  display: 'Hiển thị', sound: 'Âm thanh', battery: 'Pin', apps: 'Ứng dụng', system_update: 'Cập nhật hệ thống',
-                };
-                reply = result.opened
-                  ? `Đã mở trang ${label[routedCommand.setting] || 'Cài đặt'}. Một số công tắc bị Android/MagicOS giới hạn nên anh xác nhận thao tác tại đây.`
-                  : `Không mở được trang ${label[routedCommand.setting] || 'Cài đặt'}: ${result.error || 'Hệ thống từ chối.'}`;
-              }
-              speech = reply;
-              break;
-            }
-            case 'system_volume': {
-              const channel: Record<string, string> = { media: 'Media', ring: 'chuông', notification: 'thông báo', alarm: 'báo thức', call: 'cuộc gọi' };
-              if (routedCommand.stream === 'media') {
-                // Keep Media on the app's own volume controller. The native TTS engine
-                // uses a separate assistant volume setting; do not mutate STREAM_MUSIC
-                // hardware volume here because Android TTS may share that system stream.
-                const current = audioTaskManager.getSavedMediaVolume();
-                const next = routedCommand.operation === 'set' ? routedCommand.value ?? current
-                  : routedCommand.operation === 'up' ? current + 10
-                  : routedCommand.operation === 'down' ? current - 10
-                  : routedCommand.operation === 'max' ? 100 : 0;
-                const actual = audioTaskManager.setUserMediaVolume(next);
-                reply = `Đã đặt âm lượng Media của ứng dụng ở mức ${actual}%. Âm lượng giọng trợ lý vẫn theo cài đặt TTS riêng.`;
-              } else {
-                const current = await nativeGetSystemVolume(routedCommand.stream);
-                if (!current?.ok || typeof current.value !== 'number') {
-                  reply = `Không đọc được âm lượng ${channel[routedCommand.stream]} trên thiết bị này.`;
-                  break;
-                }
-                const next = routedCommand.operation === 'set' ? routedCommand.value ?? current.value
-                  : routedCommand.operation === 'up' ? current.value + 10
-                  : routedCommand.operation === 'down' ? current.value - 10
-                  : routedCommand.operation === 'max' ? 100 : 0;
-                const result = await nativeSetSystemVolume(routedCommand.stream, next);
-                reply = result.ok ? `Đã đặt âm lượng ${channel[routedCommand.stream]} ở mức ${result.value ?? next}%.`
-                  : `Không đổi được âm lượng: ${result.error || 'Android/MagicOS từ chối.'}`;
-              }
-              speech = reply;
-              break;
-            }
-            case 'ringer': {
-              const result = await nativeSetRingerMode(routedCommand.mode);
-              if (result.permissionRequired) {
-                const opened = await nativeRequestRingerPolicyAccess();
-                reply = opened ? 'Android yêu cầu cấp quyền Không làm phiền. Em đã mở trang cấp quyền; anh cấp quyền rồi ra lệnh lại nhé.' : 'Cần cấp quyền Không làm phiền trong Cài đặt Android.';
-              } else {
-                reply = result.ok ? (routedCommand.mode === 'normal' ? 'Đã bật chuông bình thường.' : routedCommand.mode === 'vibrate' ? 'Đã chuyển sang chế độ rung.' : 'Đã chuyển sang im lặng.') : `Không đổi được chế độ chuông: ${result.error || 'Hệ thống từ chối.'}`;
-              }
-              speech = reply;
-              break;
-            }
-            case 'flashlight': {
-              const result = await nativeSetFlashlight(routedCommand.enabled);
-              reply = result.ok ? (routedCommand.enabled ? 'Đã bật đèn pin.' : 'Đã tắt đèn pin.') : `Không điều khiển được đèn pin: ${result.error || 'Hệ thống từ chối.'}`;
-              speech = reply;
-              break;
-            }
-            case 'open_app': {
-              const result = await nativeOpenApp(routedCommand.appName);
-              reply = result.note;
-              speech = reply;
-              break;
-            }
-            case 'open_url': {
-              const opened = await nativeOpenExternalUrl(routedCommand.url);
-              reply = opened ? 'Đã mở đường dẫn.' : 'Không mở được đường dẫn trên trình duyệt.';
-              speech = reply;
-              break;
-            }
-            case 'navigate_tab':
-              onNavigateTab(routedCommand.tab);
-              reply = `Đang mở tab ${routedCommand.label}.`;
-              speech = reply;
-              break;
-            case 'pocket_config': {
-              const next = routedCommand.enabled;
-              onUpdateSettings({
-                pocketDetectionEnabled: next,
-                ...(next ? { shakeAndPowerFallbackEnabled: false } : {}),
-              });
-              const result = await nativeSetPocketDetectionConfig(next);
-              reply = next
-                ? (result.supported ? 'Đã bật cảm biến bỏ túi và tự tắt chế độ lắc 2 cái.' : 'Đã lưu bật cảm biến bỏ túi; thiết bị chưa hỗ trợ cảm biến tiệm cận hoặc cần kiểm tra quyền.')
-                : 'Đã tắt cảm biến bỏ túi.';
-              speech = reply;
-              break;
-            }
-            case 'shake_config': {
-              onUpdateSettings({
-                shakeAndPowerFallbackEnabled: routedCommand.enabled,
-                ...(routedCommand.enabled ? { pocketDetectionEnabled: false } : {}),
-              });
-              if (routedCommand.enabled) await nativeSetPocketDetectionConfig(false);
-              reply = routedCommand.enabled
-                ? 'Đã bật lắc 2 cái và tự tắt cảm biến bỏ túi để tránh xung đột.'
-                : 'Đã tắt lắc 2 cái.';
-              speech = reply;
-              break;
-            }
-            case 'media_control': {
-              const player = getMediaPlayerState();
-              const channel = player.activeChannel === 'video' ? player.video : player.music;
-              if (!channel.currentTrack) {
-                reply = 'Hiện không có phiên nhạc hoặc phim đang hoạt động; em không tự phát nội dung mới.';
-              } else if (routedCommand.action === 'pause') {
-                reply = pauseMedia(true) ? 'Đã tạm dừng phát.' : 'Không thể tạm dừng phiên media hiện tại.';
-              } else if (routedCommand.action === 'resume') {
-                reply = resumeMedia(true) ? 'Đã tiếp tục phát.' : 'Phiên media hiện tại không ở trạng thái có thể tiếp tục.';
-              } else if (routedCommand.action === 'stop') {
-                stopMusicCompletely();
-                reply = 'Đã dừng trình phát hiện tại.';
-              } else if (routedCommand.action === 'next') {
-                const item = nextTrack();
-                reply = item ? `Đang chuyển sang: ${item.title}.` : 'Không có bài tiếp theo trong danh sách hiện tại.';
-              } else {
-                const item = prevTrack();
-                reply = item ? `Đang quay lại: ${item.title}.` : 'Không có bài trước đó trong danh sách hiện tại.';
-              }
-              speech = reply;
-              break;
-            }
-            case 'media_seek': {
-              const player = getMediaPlayerState();
-              const channel = player.activeChannel === 'video' ? player.video : player.music;
-              if (!channel.currentTrack || !channel.durationSec) {
-                reply = 'Hiện không có phiên media đang phát để tua.';
-              } else {
-                const target = Math.max(0, Math.min(channel.durationSec, channel.currentTimeSec + routedCommand.deltaSeconds));
-                seekTo(target);
-                reply = `Đã tua ${routedCommand.deltaSeconds >= 0 ? 'tới' : 'lùi'} ${Math.abs(routedCommand.deltaSeconds)} giây.`;
-              }
-              speech = reply;
-              break;
-            }
-            case 'inventory_search': {
-              const query = stripAccentsLower(routedCommand.query).replace(/^may\s+/, '').trim();
-              const matches = inventory.filter((item) => {
-                const name = stripAccentsLower(item.name);
-                return !query || name.includes(query) || query.split(/\s+/).some((word) => word.length > 2 && name.includes(word));
-              }).slice(0, 8);
-              onNavigateTab('inventory');
-              reply = matches.length
-                ? `Đã tìm thấy ${matches.length} máy phù hợp trong Kho hàng:\n${matches.map((item, index) => `${index + 1}. ${item.name} – ${formatVND(item.price)}`).join('\n')}`
-                : `Em đã mở Kho hàng nhưng chưa tìm thấy máy phù hợp với “${routedCommand.query}”.`;
-              speech = matches.length ? `Có ${matches.length} máy phù hợp trong Kho hàng.` : reply;
-              break;
-            }
-            case 'data_export': {
-              let fileName = '';
-              if (isNativeAndroid()) {
-                const snapshot = collectLocalDatabase();
-                const content = routedCommand.format === 'json'
-                  ? serializeDatabaseToJson(snapshot)
-                  : serializeDatabaseToCsv(snapshot);
-                const dateTag = new Date().toLocaleDateString('sv-SE').replace(/-/g, '');
-                fileName = `ViLuongBUSINESS_${dateTag}.${routedCommand.format}`;
-                const bytes = new TextEncoder().encode(content);
-                let binary = '';
-                for (let index = 0; index < bytes.length; index += 0x8000) {
-                  binary += String.fromCharCode(...bytes.subarray(index, index + 0x8000));
-                }
-                const saved = await nativeSaveBinaryFileToDevice({
-                  fileName,
-                  base64: btoa(binary),
-                  mimeType: routedCommand.format === 'json' ? 'application/json;charset=utf-8' : 'text/csv;charset=utf-8',
-                });
-                if (!saved.saved) throw new Error(saved.error || 'Không lưu được bản sao lưu vào thiết bị.');
-                reply = `Đã lưu bản sao lưu ${routedCommand.format.toUpperCase()} tại ${saved.path || fileName}.`;
-              } else {
-                const exported = await downloadLocalExport(routedCommand.format);
-                fileName = exported.fileName;
-                reply = `Đã tạo bản sao lưu ${routedCommand.format.toUpperCase()}: ${fileName}.`;
-              }
-              speech = `Đã xuất file ${routedCommand.format.toUpperCase()} về thiết bị.`;
-              break;
-            }
-            case 'data_import': {
-              onNavigateTab('settings');
-              if (routedCommand.format === 'csv') {
-                reply = 'Đã mở Cài đặt. Phiên bản hiện tại hỗ trợ xuất CSV nhưng chưa có bộ nhập CSV; chức năng nhập bản sao lưu hiện dùng JSON. Em chưa tự nhập dữ liệu để tránh ghi sai kho hoặc đơn hàng.';
-              } else {
-                reply = 'Đã mở Cài đặt. Anh vào mục Đồng bộ và sao lưu, chọn Nhập từ file để chọn bản JSON và xác nhận khôi phục.';
-              }
-              speech = reply;
-              break;
-            }
-            case 'web_page_action': {
-              onNavigateTab('web');
-              setShowMiniBrowser(true);
-              reply = routedCommand.action === 'summary'
-                ? 'Đã mở tab Web. Bản hiện tại chưa có bộ trích xuất văn bản trang và tóm tắt ngoại tuyến tích hợp; em không gọi AI/API Key và không báo lỗi thiếu khóa.'
-                : 'Đã mở tab Web. Bản hiện tại chưa tích hợp mô hình dịch trang ngoại tuyến; em không tự dịch sai nội dung và không gọi AI/API Key.';
-              speech = reply;
-              break;
-            }
-            case 'diagnostics':
-              triggerOpenDiagnosticsDrawer();
-              reply = 'Đã mở bảng Chẩn đoán để kiểm tra trạng thái ứng dụng.';
-              speech = reply;
-              break;
-            case 'smart_home':
-              reply = `Em đã nhận lệnh ${routedCommand.action === 'on' ? 'bật' : routedCommand.action === 'off' ? 'tắt' : 'kiểm tra'} ${routedCommand.device}${routedCommand.room ? ` tại ${routedCommand.room}` : ''}, nhưng hiện dự án chưa có Local Graph hoặc tài khoản Google Home được liên kết với thiết bị này. Lệnh được giữ offline, không gọi API Key.`;
-              speech = 'Thiết bị nhà thông minh chưa được kết nối.';
-              break;
-            case 'screenshot':
-              reply = 'Android không cho ứng dụng chụp ảnh màn hình toàn thiết bị âm thầm. Tác vụ này cần luồng MediaProjection và xác nhận quyền riêng của hệ thống; em chưa tự ý thêm quyền hoặc dịch vụ mới.';
-              speech = 'Thao tác chụp màn hình cần xác nhận quyền hệ thống.';
-              break;
-            case 'home': {
-              const opened = await nativeOpenHomeScreen();
-              reply = opened ? 'Đã về màn hình chính.' : 'Không mở được màn hình chính của hệ thống.';
-              speech = reply;
-              break;
-            }
-            case 'power_menu':
-              reply = 'Android không cung cấp API công khai để ứng dụng mở menu nguồn hoặc khởi động lại thiết bị. Anh dùng nút nguồn vật lý để xác nhận thao tác an toàn nhé.';
-              speech = reply;
-              break;
-            case 'unsupported_local':
-              reply = routedCommand.reply;
-              speech = reply;
-              break;
-          }
-        } catch (error) {
-          reply = `Lệnh cục bộ gặp lỗi: ${error instanceof Error ? error.message : 'Không thực thi được trên thiết bị.'}`;
-          speech = reply;
-        }
-
-        if (reply) {
-          onAddMessage({
-            id: `msg-${Date.now()}-local`,
-            role: 'assistant',
-            text: reply,
-            timestamp: new Date().toISOString(),
-            actionSummary: 'Lệnh cục bộ – không dùng API Key',
-          });
-          if (settings.assistantReadAloud && speech) {
-            const speechLimit = routedCommand.type === 'read_notifications' ? 2200 : 520;
-            speakAndGlow(sanitizeTextForTts(speech, speechLimit), false);
-          }
         }
         return;
       }
@@ -2764,14 +2319,17 @@ export const TabAssistant: React.FC<TabAssistantProps> = ({
         onNavigateTab('web');
         setLoading(true);
         try {
-          const gps = await getQuickGpsForMaps(2500);
-          const pubPlaces = gps.coords
+          const [connected, gps] = await Promise.all([
+            isNetworkConnected(),
+            getQuickGpsForMaps(2500),
+          ]);
+          const pubPlaces = connected
             ? await lookupPlacesPublic(localIntent.query, gps.coords)
             : null;
-          const cards = pubPlaces?.places || [];
-          const placeError = !gps.coords
-            ? `Chưa lấy được tọa độ GPS để tìm địa điểm. ${gps.note || ''}`.trim()
-            : (pubPlaces?.error || (cards.length === 0 ? 'JSON rỗng: nguồn bản đồ không trả về quán phù hợp trong bán kính 2,5 km.' : undefined));
+          const cards =
+            pubPlaces && pubPlaces.places.length > 0
+              ? pubPlaces.places
+              : buildPlaceCardsFromQuery(localIntent.query, []);
           const qEnc = encodeURIComponent(localIntent.query);
           const embedUrl = buildOsmEmbedUrl(gps.coords);
           const externalUrl =
@@ -2792,7 +2350,6 @@ export const TabAssistant: React.FC<TabAssistantProps> = ({
             expanded: true,
             gpsCoords: gps.coords,
             gpsStatusNote: gps.note,
-            placeError,
           });
           onAddMessage({
             id: `msg-${Date.now()}-a`,
@@ -2873,16 +2430,14 @@ export const TabAssistant: React.FC<TabAssistantProps> = ({
       if (localIntent?.kind === 'play_music') {
         closeAndStopMedia();
         setActiveEmbed(null);
-        if (!sendOpts?.lockScreenMedia) {
-          onSetWebMediaPlayerVisible(true);
-          setShowMiniBrowser(true);
-          onNavigateTab('web');
-        }
+        onSetWebMediaPlayerVisible(true);
+        setShowMiniBrowser(true);
+        onNavigateTab('web');
         setLoading(true);
         try {
           const [outcome, musicRes] = await Promise.all([
-            triggerPlayMusic(localIntent.songTitle, localIntent.artist, 'music', false, Boolean(sendOpts?.lockScreenMedia)),
-            lookupMusicPublic(localIntent.songTitle, localIntent.artist).catch(() => ({ externalOptions: [], ttsSummary: '' })),
+            triggerPlayMusic(localIntent.songTitle, localIntent.artist, 'music', false),
+            lookupMusicPublic(localIntent.songTitle, localIntent.artist),
           ]);
           const externalOpts = musicRes.externalOptions.map((o) => ({
             id: o.id,
@@ -2910,23 +2465,13 @@ export const TabAssistant: React.FC<TabAssistantProps> = ({
                 ? `${outcome.track?.sourceLabel || 'Đang mở'}: ${outcome.track?.title}`
                 : `Đang mở kết quả tìm kiếm: ${localIntent.songTitle}`,
           });
-          console.info('[VL_LOCK_MUSIC] playback_outcome', { locked: Boolean(sendOpts?.lockScreenMedia), status: outcome.status, trackId: outcome.track?.id || null, directAudio: Boolean(outcome.track?.audioPreviewUrl) });
-          const musicConfirmation = sendOpts?.lockScreenMedia && outcome.status !== 'playing_in_app'
-            ? (outcome.spokenReply || `Em đã nhận lệnh phát ${localIntent.songTitle}. YouTube chưa thể phát trực tiếp khi màn hình đang khóa; anh mở khóa để tiếp tục nhé.`)
-            : outcome.status === 'playing_in_app'
-              ? `Dạ, bài ${outcome.track?.title || localIntent.songTitle}${outcome.track?.artist ? ` của ${outcome.track.artist}` : ''} đã được chuyển tới trình phát nhạc nền.`
-              : outcome.spokenReply || musicRes.ttsSummary || 'Em chưa tìm được nguồn nhạc phù hợp.';
-          if (settings.assistantReadAloud || sendOpts?.forceVoiceFeedback) {
+          if (settings.assistantReadAloud && !outcome.pendingUnlock) {
+            const musicConfirmation =
+              outcome.status === 'playing_in_app'
+                ? `Dạ, bài ${outcome.track?.title || localIntent.songTitle}${outcome.track?.artist ? ` của ${outcome.track.artist}` : ''} đã được mở rồi ạ.`
+                : outcome.spokenReply || musicRes.ttsSummary;
             speakAndGlow(sanitizeTextForTts(musicConfirmation, 320), false);
           }
-        } catch (musicError) {
-          const reason = musicError instanceof Error ? musicError.message : 'Lỗi không xác định';
-          const failureReply = sendOpts?.lockScreenMedia
-            ? `Em nhận được lệnh phát nhạc nhưng chưa khởi chạy được trình phát khi màn hình khóa. ${reason}. Anh mở khóa giúp em; em sẽ không tự báo đang phát khi chưa phát được.`
-            : `Em chưa phát được nhạc lúc này. ${reason}`;
-          console.error('[VL_LOCK_MUSIC] playback_handler_failed', { locked: Boolean(sendOpts?.lockScreenMedia), reason: String(reason) });
-          onAddMessage({ id: `msg-${Date.now()}-music-error`, role: 'assistant', text: failureReply, timestamp: new Date().toISOString(), actionSummary: 'Phát nhạc thất bại' });
-          if (settings.assistantReadAloud || sendOpts?.forceVoiceFeedback) speakAndGlow(failureReply, false);
         } finally {
           setLoading(false);
         }
@@ -3006,7 +2551,6 @@ export const TabAssistant: React.FC<TabAssistantProps> = ({
               totalDebt,
               stockCount,
               customers: customers.map((c) => ({ name: c.name, phone: c.phone })),
-              voicePersona: settings.voicePersona,
             });
             const stats = getApiKeySummaryStats();
             const totalKeys = Math.max(1, stats.enabledCount);
@@ -3046,7 +2590,7 @@ export const TabAssistant: React.FC<TabAssistantProps> = ({
               checking: false,
               connected: connectedNow,
               ok: false,
-              mode: connectedNow ? 'online' : 'offline',
+              mode: 'offline',
               quotaExhausted: classified.category === 'quota_exceeded',
               errorCategory: classified.category,
               httpStatus: classified.httpStatus,
@@ -3092,22 +2636,23 @@ export const TabAssistant: React.FC<TabAssistantProps> = ({
             const directGeminiKey = getEffectiveGeminiKey();
             if (directGeminiKey) {
               try {
+                const directHistory = messages.slice(-10).map((m) => ({
+                  role: m.role === 'assistant' ? 'model' : 'user',
+                  parts: [{ text: m.text }],
+                }));
+                const directSystemPrompt = `Bạn là Trợ lý VĨ LƯƠNG BUSINESS, trợ lý tiếng Việt cho anh Trần Vĩ Lương. Lĩnh vực chính: máy móc và thiết bị sản xuất giày da, ba lô, túi xách; mua bán máy và phụ tùng. Xưng em, gọi người dùng là anh Lương.\n\nDỮ LIỆU HIỆN TẠI: doanh thu hôm nay ${totalRevenueToday} đồng; công nợ ${totalDebt} đồng; tồn kho ${stockCount} máy; danh sách khách hàng: ${customers.slice(0, 30).map((c) => `${c.name} (${c.phone})`).join(', ') || 'chưa có'}.\n\nLỊCH SỬ HỘI THOẠI được cung cấp ở các lượt trước; phải dùng đúng ngữ cảnh gần nhất, không tự bịa dữ liệu. Trả lời ngắn gọn, đúng trọng tâm. Nếu không đủ dữ liệu hoặc không thực hiện được, nói rõ.\n\nChỉ trả về một JSON hợp lệ, không Markdown, gồm reply và actionType. actionType phải là một trong: weather_query, shopping, play_music, call_contact, send_message, open_app, read_notifications, create_order, search_web, chat. Khi cần có thể thêm songTitle, artist, mediaKind (music/movie), searchOnly, productQuery, contactName, phone, messageText, appName, searchQuery, cityName, askTonight.`;
                 const directRes = await fetch(
                   `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(directGeminiKey)}`,
                   {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
+                      systemInstruction: { parts: [{ text: directSystemPrompt }] },
                       contents: [
-                        {
-                          role: 'user',
-                          parts: [
-                            {
-                              text: `Bạn là Trợ lý VĨ LƯƠNG BUSINESS chuyên máy may, máy gò, máy chặt da tại Việt Nam. Xưng em và gọi chủ shop là anh Lương. Trả lời ngắn gọn, thân thiện, tiếng Việt.${settings.voicePersona === 'funny_girl_offline' ? ' Phong cách nữ hài hước: lanh lợi, tỉnh rụi, ví von nhẹ kiểu phim hài Hồng Kông; tuyệt đối giữ chính xác tên khách, số tiền, ngày giờ và cảnh báo, không bịa dữ liệu.' : ''}\nCâu hỏi: ${text}`,
-                            },
-                          ],
-                        },
+                        ...directHistory,
+                        { role: 'user', parts: [{ text: `Yêu cầu mới của anh Lương: ${text}` }] },
                       ],
+                      generationConfig: { responseMimeType: 'application/json', temperature: 0.4 },
                     }),
                   }
                 );
@@ -3115,12 +2660,18 @@ export const TabAssistant: React.FC<TabAssistantProps> = ({
                   candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
                   error?: { message?: string };
                 };
-                const replyTxt =
-                  directJson.candidates?.[0]?.content?.parts
-                    ?.map((p) => p.text || '')
-                    .join('')
-                    .trim() || '';
-                if (directRes.ok && replyTxt) {
+                const directOutput = directJson.candidates?.[0]?.content?.parts
+                  ?.map((p) => p.text || '').join('').trim() || '';
+                if (directRes.ok && directOutput) {
+                  let directParsed: Record<string, unknown> = {};
+                  try {
+                    const cleaned = directOutput.replace(/^```json\s*/i, '').replace(/```$/i, '').trim();
+                    directParsed = JSON.parse(cleaned) as Record<string, unknown>;
+                  } catch {
+                    directParsed = { reply: directOutput, actionType: 'chat' };
+                  }
+                  const directReply = String(directParsed.reply || directOutput).trim();
+                  const directActionType = String(directParsed.actionType || 'chat');
                   setAiStatus((prev) => ({
                     ...prev,
                     checking: false,
@@ -3129,9 +2680,28 @@ export const TabAssistant: React.FC<TabAssistantProps> = ({
                     mode: 'online',
                     quotaExhausted: false,
                     httpStatus: 200,
-                    message: 'Đã kết nối Gemini trực tiếp trên APK',
+                    message: 'Đã kết nối Gemini dự phòng trên APK (đã gửi lịch sử và dữ liệu nghiệp vụ)',
                   }));
-                  data = { ok: true, connected: true, reply: replyTxt };
+                  data = {
+                    ok: true,
+                    connected: true,
+                    reply: directReply,
+                    action: {
+                      type: directActionType,
+                      mediaKind: directParsed.mediaKind === 'movie' ? 'movie' : directParsed.mediaKind === 'music' ? 'music' : undefined,
+                      searchOnly: typeof directParsed.searchOnly === 'boolean' ? directParsed.searchOnly : undefined,
+                      productQuery: directParsed.productQuery ? String(directParsed.productQuery) : undefined,
+                      songTitle: directParsed.songTitle ? String(directParsed.songTitle) : undefined,
+                      artist: directParsed.artist ? String(directParsed.artist) : undefined,
+                      contactName: directParsed.contactName ? String(directParsed.contactName) : undefined,
+                      phone: directParsed.phone ? String(directParsed.phone) : undefined,
+                      messageText: directParsed.messageText ? String(directParsed.messageText) : undefined,
+                      appName: directParsed.appName ? String(directParsed.appName) : undefined,
+                      query: directParsed.searchQuery ? String(directParsed.searchQuery) : undefined,
+                    },
+                  };
+                } else if (!directRes.ok) {
+                  throw new Error(directJson.error?.message || `Gemini HTTP ${directRes.status}`);
                 }
               } catch {
                 // Fall through
@@ -3158,7 +2728,7 @@ export const TabAssistant: React.FC<TabAssistantProps> = ({
                 checking: false,
                 connected: true,
                 ok: false,
-                mode: 'online',
+                mode: 'offline',
                 errorCategory: apkMissingKey.category,
                 httpStatus: 401,
                 message: apkMissingKey.userMessage,
@@ -3328,7 +2898,7 @@ export const TabAssistant: React.FC<TabAssistantProps> = ({
                 checking: false,
                 connected: !isOffline,
                 ok: false,
-                mode: isOffline ? 'offline' : 'online',
+                mode: 'offline',
                 quotaExhausted: lastErr.category === 'quota_exceeded',
                 errorCategory: lastErr.category,
                 httpStatus: lastErr.httpStatus,
@@ -3424,7 +2994,7 @@ export const TabAssistant: React.FC<TabAssistantProps> = ({
           setShowMiniBrowser(true);
           onNavigateTab('web');
           const artist = action.artist || '';
-          const outcome = await triggerPlayMusic(title, artist, mediaKind, Boolean(action.searchOnly), Boolean(sendOpts?.lockScreenMedia));
+          const outcome = await triggerPlayMusic(title, artist, mediaKind, Boolean(action.searchOnly));
           musicPlaybackStarted = mediaKind === 'music' && outcome.status === 'playing_in_app';
           musicSpokenReply = outcome.spokenReply;
           aiMediaOptions = outcome.searchResult.externalOptions.slice(0, 4).map((o) => ({
@@ -3522,16 +3092,12 @@ export const TabAssistant: React.FC<TabAssistantProps> = ({
           action.type === 'web_embed' || action.type === 'search_web';
 
         const searchQuery = action.query || text;
-        let placeCards: AssistantPlaceCard[] | undefined;
-        let placeError: string | undefined;
+        const placeCards = isMapSearch
+          ? buildPlaceCardsFromQuery(searchQuery, action.places)
+          : undefined;
 
         if (isMapSearch) {
           const gps = await getQuickGpsForMaps(2200);
-          const livePlaces = gps.coords ? await lookupPlacesPublic(searchQuery, gps.coords) : null;
-          placeCards = livePlaces?.places || [];
-          placeError = !gps.coords
-            ? `Chưa lấy được tọa độ GPS. ${gps.note || ''}`.trim()
-            : (livePlaces?.error || (placeCards.length === 0 ? 'Không có dữ liệu địa điểm thực từ nguồn bản đồ.' : undefined));
           const mapUrl = buildOsmEmbedUrl(gps.coords);
           setActiveEmbed({
             type: 'maps_search',
@@ -3545,14 +3111,15 @@ export const TabAssistant: React.FC<TabAssistantProps> = ({
             expanded: true,
             gpsCoords: gps.coords,
             gpsStatusNote: gps.note,
-            placeError,
           });
         }
 
         const rawReply = isMapSearch
           ? `OK, sau đây là kết quả cho "${searchQuery}":`
           : (action.type === 'play_music' || action.type === 'play_movie' || action.type === 'search_media')
-            ? String(data.reply || '').trim() || musicSpokenReply
+            ? (musicSpokenReply === 'Em chưa thể mở nhạc khi màn hình đang khóa. Anh mở khóa điện thoại giúp em nhé.'
+                ? musicSpokenReply
+                : String(data.reply || '').trim() || musicSpokenReply)
             : String(data.reply || '').trim();
         const finalReply = rawReply || 'Dạ em đã xử lý xong.';
 
@@ -3572,7 +3139,7 @@ export const TabAssistant: React.FC<TabAssistantProps> = ({
           actionSummary: actionSummary || undefined,
         };
         onAddMessage(botMsg);
-        if (settings.assistantReadAloud || (sendOpts?.forceVoiceFeedback && isMediaAction)) {
+        if (settings.assistantReadAloud && !(action.type === 'play_music' && musicSpokenReply === 'Em chưa thể mở nhạc khi màn hình đang khóa. Anh mở khóa điện thoại giúp em nhé.')) {
           speakAndGlow(botMsg.text, action.type !== 'play_music' && !musicPlaybackStarted);
         }
       } catch (err: unknown) {
@@ -3587,7 +3154,7 @@ export const TabAssistant: React.FC<TabAssistantProps> = ({
           checking: false,
           connected: stillConnected,
           ok: false,
-          mode: stillConnected ? 'online' : 'offline',
+          mode: 'offline',
           errorCategory: classified.category,
           httpStatus: classified.httpStatus,
           message: classified.userMessage,
@@ -3626,11 +3193,11 @@ export const TabAssistant: React.FC<TabAssistantProps> = ({
           embedType: shoppingItems ? 'shopping' : undefined,
           actionSummary: classified.shortLabel,
         });
-        if (settings.assistantReadAloud || sendOpts?.forceVoiceFeedback) {
-          const errorSpeech = sendOpts?.lockScreenMedia
-            ? `Em chưa phát được nhạc khi màn hình đang khóa. ${classified.userMessage} Anh mở khóa rồi thử lại nhé.`
-            : (stillConnected ? `${classified.userMessage} ${offlineAnswer}` : classified.userMessage);
-          speakAndGlow(errorSpeech, false);
+        if (settings.assistantReadAloud) {
+          speakAndGlow(
+            stillConnected ? `${classified.userMessage} ${offlineAnswer}` : classified.userMessage,
+            false
+          );
         }
       } finally {
         audioTaskManager.setProcessing(false);
@@ -4089,21 +3656,21 @@ export const TabAssistant: React.FC<TabAssistantProps> = ({
                     type="button"
                     disabled={aiStatus.checking}
                     onClick={async () => {
-                      try {
-                        const res = await withActionTimeout(() => probeOnlineAiConnectivity({
-                          forceLiveTest: true,
-                          resetCooldown: true,
-                        }), 12_000, 'Kiểm tra kết nối AI');
-                        onSpeakText(res.ok ? 'Đã kết nối lại AI Online thành công.' : res.message || 'Hiện đang tạm thời Offline.');
-                      } catch (error) {
-                        onSpeakText(error instanceof Error ? error.message : 'Không kiểm tra được kết nối AI.');
-                      }
+                      const res = await probeOnlineAiConnectivity({
+                        forceLiveTest: true,
+                        resetCooldown: true,
+                      });
+                      onSpeakText(
+                        res.ok
+                          ? 'Đã kết nối lại AI Online thành công.'
+                          : res.message || 'Hiện đang tạm thời Offline.'
+                      );
                     }}
                     className="btn-glass-3d px-2.5 py-1 text-[10px] font-extrabold cursor-pointer disabled:opacity-60"
                   >
                     {aiStatus.checking ? 'Đang thử...' : 'Thử kết nối lại Online'}
                   </button>
-                  {(['missing_key', 'auth_invalid', 'quota_exceeded'] as const).includes(aiStatus.errorCategory as 'missing_key' | 'auth_invalid' | 'quota_exceeded') && (
+                  {(aiStatus.mode === 'offline' || aiStatus.quotaExhausted) && (
                     <button
                       type="button"
                       onClick={() =>
@@ -4181,9 +3748,6 @@ export const TabAssistant: React.FC<TabAssistantProps> = ({
                         setBackgroundToggleBusy(true);
                         try {
                           await onToggleBackgroundAssistant(!isBgEnabled);
-                        } catch (error) {
-                          const message = error instanceof Error ? error.message : 'Không cập nhật được trợ lý chạy nền.';
-                          onAddMessage({ id: `msg-${Date.now()}-background-toggle-error`, role: 'assistant', text: message, timestamp: new Date().toISOString(), actionSummary: 'Cập nhật trợ lý chạy nền thất bại' });
                         } finally {
                           setBackgroundToggleBusy(false);
                         }

@@ -9,7 +9,7 @@ export type TabId =
   | 'history'
   | 'settings';
 
-export type ThemeId = 'white' | 'cobalt' | 'sky' | 'liquid' | 'frosted' | 'metallic-cobalt' | 'slate-glass';
+export type ThemeId = 'white' | 'cobalt' | 'sky' | 'liquid' | 'frosted';
 
 export type PaymentMethod = 'cash' | 'transfer';
 export type RemainingMethod = 'cash' | 'transfer' | 'cod';
@@ -29,8 +29,7 @@ export type VoicePersonaId =
   | 'northern_standard'
   | 'deep_male'
   | 'stephen_chow'
-  | 'kid_cheerful'
-  | 'funny_girl_offline';
+  | 'kid_cheerful';
 
 export interface InventoryItem {
   id: string;
@@ -43,9 +42,6 @@ export interface InventoryItem {
   productionYear?: string;
   warranty?: string;
   condition?: string;
-  category?: string;
-  /** True when the user explicitly selected/overrode the inferred category. */
-  categoryManual?: boolean;
   createdAt: string;
 }
 
@@ -89,13 +85,6 @@ export interface Customer {
   totalSpent: number;
   totalDebt: number;
   orderCount: number;
-  category?: string;
-  /** True when the user explicitly selected a customer group. */
-  categoryManual?: boolean;
-  company?: string;
-  notes?: string;
-  /** Android RawContacts id used to update the same phone contact on later edits. */
-  androidContactId?: string;
 }
 
 export interface CalendarReminderRecord {
@@ -127,12 +116,6 @@ export interface BankAccountSaved {
 
 export interface MonitoredApp {
   profileId?: string;
-  profileLabel?: string;
-  appKey?: string;
-  componentName?: string;
-  userHandleKey?: string;
-  notificationTag?: string;
-  lastSeenAt?: number;
   packageName: string;
   name: string;
   category: 'social' | 'bank' | 'system' | 'business' | 'delivery' | 'weather' | 'calendar' | 'alarm';
@@ -140,22 +123,16 @@ export interface MonitoredApp {
   installed: boolean;
   selected: boolean;
   iconBase64?: string;
-  fallbackIconBase64?: string;
 }
 
 export interface NotificationItem {
   id: string;
   packageName: string;
-  profileId?: string;
-  notificationTag?: string;
   appName: string;
   sender: string;
   message: string;
   timestamp: string;
   readAloud: boolean;
-  depositDetected?: boolean;
-  depositAmount?: number;
-  depositDedupKey?: string;
 }
 
 export interface NotificationLogEntry {
@@ -169,11 +146,6 @@ export interface NotificationLogEntry {
   sender?: string;
   message?: string;
   readAt?: string;
-  profileId?: string;
-  notificationTag?: string;
-  depositDetected?: boolean;
-  depositAmount?: number;
-  depositDedupKey?: string;
 }
 
 export interface AssistantPlaceCard {
@@ -222,15 +194,13 @@ export interface VoiceOrderDraft {
 
 export interface ParsedTransferAlert {
   id: string;
-  source: 'bank' | 'zalo' | 'messenger';
+  source: 'bank' | 'zalo';
   senderRaw: string;
   customerName: string;
   phone?: string;
   address?: string;
   amount: number;
   bankName?: string;
-  bankAccountNumber?: string;
-  bankAccountOwner?: string;
   productHint?: string;
   noteContent: string;
   notificationId: string;
@@ -400,12 +370,6 @@ export interface WeatherState {
   willRainSoon: boolean;
   summary: string;
   checkedAt: string;
-  /** Lỗi lấy dữ liệu thời tiết, nếu lần cập nhật gần nhất thất bại. */
-  error?: string;
-  /** Thời điểm nhận dữ liệu thời tiết trực tiếp từ nguồn. */
-  fetchedAt?: string;
-  /** Mã HTTP của lần gọi nguồn thời tiết gần nhất. */
-  requestStatus?: number;
   fromCache?: boolean;
   dataNote?: string;
   sourceName?: string;

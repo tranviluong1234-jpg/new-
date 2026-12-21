@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Order, ThemeId } from '../types/app';
 import { Icon3D } from './Icon3D';
-import { registerBackModalHandler } from '../utils/backNavigation';
 
 export interface OrderBubbleAnchor {
   order: Order;
@@ -134,11 +133,6 @@ export const OrderActionBubble: React.FC<OrderActionBubbleProps> = ({
 
   useEffect(() => {
     if (!anchor) return;
-    return registerBackModalHandler('order-action-bubble', () => { onClose(); return true; });
-  }, [anchor, onClose]);
-
-  useEffect(() => {
-    if (!anchor) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
@@ -149,7 +143,7 @@ export const OrderActionBubble: React.FC<OrderActionBubbleProps> = ({
   if (!anchor || typeof document === 'undefined') return null;
 
   const { order, rect } = anchor;
-  const isDark = theme === 'cobalt' || theme === 'frosted' || theme === 'metallic-cobalt';
+  const isDark = theme === 'cobalt' || theme === 'frosted';
 
   const vw = typeof window !== 'undefined' ? window.innerWidth : 390;
   const bubbleWidth = Math.min(296, vw - 24);

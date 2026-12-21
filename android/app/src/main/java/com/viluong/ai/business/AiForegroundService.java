@@ -36,7 +36,7 @@ import java.text.Normalizer;
 import java.util.Locale;
 
 /**
- * Persistent 24/7 Foreground Service for background wake-word listening ("OK trợ lý"),
+ * Persistent 24/7 Foreground Service for background wake-word listening ("OK trợ lý" / "Hey Vĩ Lương"),
  * NotificationListenerService keep-alive, hardware Proximity pocket detection, and MediaSession controls.
  */
 public class AiForegroundService extends Service implements SensorEventListener {
@@ -56,7 +56,6 @@ public class AiForegroundService extends Service implements SensorEventListener 
     private static final String KEY_MIN_NOISE_DB = "min_noise_db";
     private static final String KEY_BUBBLE_TIMEOUT_MS = "bubble_silence_timeout_ms";
     private static final String KEY_CUSTOM_WAKE_WORD = "custom_wake_word";
-    public static final String KEY_QS_OK_ASSISTANT_ENABLED = "pref_ok_assistant_enabled";
     public static volatile String customWakeWord = "OK trợ lý";
 
     public static final String EXTRA_FROM_BOOT = "vl_from_boot";
@@ -69,7 +68,6 @@ public class AiForegroundService extends Service implements SensorEventListener 
     public static final String ACTION_MEDIA_CLOSE = "com.viluong.ai.business.ACTION_MEDIA_CLOSE";
 
     public static volatile boolean assistantMasterEnabled = true;
-    private static volatile boolean quickSettingsAssistantEnabled = true;
     public static volatile boolean lockScreenAssistantEnabled = true;
     public static volatile boolean wakeWordMasterEnabled = true;
     public static volatile boolean micManuallyPaused = false;
@@ -99,9 +97,6 @@ public class AiForegroundService extends Service implements SensorEventListener 
     private static volatile boolean audioRecordHealthy = false;
     private static volatile String lastAudioRecordError = "";
     private static volatile long lastWakeTriggerAtMs = 0L;
-    // Global debounce protects against duplicate callbacks from KWS and platform recognition.
-    private static volatile long lastWakeAcceptedAtMs = 0L;
-    private static final long WAKE_ACCEPT_DEBOUNCE_MS = 4500L;
     private static volatile String lastWakeTranscript = "";
     private static volatile long audioRecordReadSuccessCount = 0L;
     private static volatile long audioRecordZeroReadCount = 0L;
@@ -121,8 +116,7 @@ public class AiForegroundService extends Service implements SensorEventListener 
     private MediaSession mediaSession;
 
     public static boolean isWakeWordListeningActive() {
-        return quickSettingsAssistantEnabled
-            && assistantMasterEnabled
+        return assistantMasterEnabled
             && wakeWordMasterEnabled
             && !micManuallyPaused
             && !wakeListenerPaused
@@ -130,8 +124,7 @@ public class AiForegroundService extends Service implements SensorEventListener 
     }
 
     public static boolean isBackgroundAssistantToggleActive() {
-        return quickSettingsAssistantEnabled
-            && assistantMasterEnabled
+        return assistantMasterEnabled
             && wakeWordMasterEnabled
             && !micManuallyPaused;
     }
@@ -174,9 +167,8 @@ public class AiForegroundService extends Service implements SensorEventListener 
 
     public static boolean shouldRunForegroundServiceOnBoot(Context context) {
         loadConfig(context);
-        return isBackgroundAssistantToggleActive()
-            || (NotificationReaderService.isReaderEnabled(context)
-                && NotificationReaderService.isNotificationAccessGranted(context));
+        return (isBackgroundAssistantToggleActive() && lockScreenAssistantEnabled)
+            || NotificationReaderService.isNotificationAccessGranted(context);
     }
 
     public static boolean isProximitySensorAvailable(Context context) {
@@ -197,8 +189,6 @@ public class AiForegroundService extends Service implements SensorEventListener 
             lockScreenAssistantEnabled = prefs.getBoolean(KEY_LOCK_ENABLED, true);
             wakeWordMasterEnabled = prefs.getBoolean(KEY_WAKE_WORD_ENABLED, lockScreenAssistantEnabled);
             micManuallyPaused = prefs.getBoolean(KEY_MIC_PAUSED, false);
-            boolean legacyAssistantEnabled = assistantMasterEnabled && wakeWordMasterEnabled && !micManuallyPaused;
-            quickSettingsAssistantEnabled = prefs.getBoolean(KEY_QS_OK_ASSISTANT_ENABLED, legacyAssistantEnabled);
             tingSoundEnabled = prefs.getBoolean(KEY_TING_SOUND_ENABLED, true);
             pocketDetectionEnabled = prefs.getBoolean(KEY_POCKET_DETECTION_ENABLED, false);
             sensitivityBoostPercent = prefs.getInt(KEY_SENSITIVITY_BOOST, 0);
@@ -216,7 +206,7 @@ public class AiForegroundService extends Service implements SensorEventListener 
                 inPocketPaused = false;
                 micWasEnabledBeforePocket = false;
             }
-            wakeListenerPaused = !quickSettingsAssistantEnabled || !assistantMasterEnabled || !wakeWordMasterEnabled || micManuallyPaused || inPocketPaused;
+            wakeListenerPaused = !assistantMasterEnabled || !wakeWordMasterEnabled || micManuallyPaused || inPocketPaused;
         } catch (Exception ignored) {
         }
     }
@@ -283,7 +273,6 @@ public class AiForegroundService extends Service implements SensorEventListener 
         lockScreenAssistantEnabled = lockEnabled;
         wakeWordMasterEnabled = wakeMasterEnabled;
         micManuallyPaused = micPaused;
-        quickSettingsAssistantEnabled = masterEnabled && wakeMasterEnabled && !micPaused;
         tingSoundEnabled = tingEnabled;
         pocketDetectionEnabled = pocketEnabled;
         if (!pocketEnabled) {
@@ -306,7 +295,6 @@ public class AiForegroundService extends Service implements SensorEventListener 
                     .putBoolean(KEY_ASSISTANT_ENABLED, assistantMasterEnabled)
                     .putBoolean(KEY_LOCK_ENABLED, lockScreenAssistantEnabled)
                     .putBoolean(KEY_WAKE_WORD_ENABLED, wakeWordMasterEnabled)
-                    .putBoolean(KEY_QS_OK_ASSISTANT_ENABLED, quickSettingsAssistantEnabled)
                     .putBoolean(KEY_MIC_PAUSED, micManuallyPaused)
                     .putBoolean(KEY_TING_SOUND_ENABLED, tingSoundEnabled)
                     .putBoolean(KEY_POCKET_DETECTION_ENABLED, pocketDetectionEnabled)
@@ -352,8 +340,7 @@ public class AiForegroundService extends Service implements SensorEventListener 
     }
 
     public static void syncWakePauseFromSavedState() {
-        boolean shouldPause = !quickSettingsAssistantEnabled
-            || !assistantMasterEnabled
+        boolean shouldPause = !assistantMasterEnabled
             || !wakeWordMasterEnabled
             || micManuallyPaused
             || inPocketPaused
@@ -365,20 +352,14 @@ public class AiForegroundService extends Service implements SensorEventListener 
             coord.setWakeListenerPaused(shouldPause);
             if (shouldPause) {
                 svc.wakeCheckInProgress = false;
-                if (micManuallyPaused || !quickSettingsAssistantEnabled || !assistantMasterEnabled || !wakeWordMasterEnabled) {
+                if (micManuallyPaused || !assistantMasterEnabled || !wakeWordMasterEnabled) {
                     coord.stopCommandRecognition();
                     svc.stopWakeAudioLoopAndReleaseMic();
                 }
-                if (!quickSettingsAssistantEnabled || !assistantMasterEnabled || !wakeWordMasterEnabled) {
+                if (!assistantMasterEnabled || !wakeWordMasterEnabled) {
                     AdaptiveVoiceDiagnosticProbe.recordTransition(
                         AdaptiveVoiceDiagnosticProbe.MODE_PAUSED,
-                        !assistantMasterEnabled
-                            ? "Trợ lý đang tắt"
-                            : (!wakeWordMasterEnabled
-                                ? "Đã tắt nhận lệnh OK trợ lý"
-                                : (micManuallyPaused
-                                    ? "Micro đang tạm dừng"
-                                    : "OK Trợ lý AI đang tắt trong Quick Settings"))
+                        !assistantMasterEnabled ? "Trợ lý đang tắt" : "Người dùng đã tắt Trợ lý chạy nền"
                     );
                 } else if (micManuallyPaused) {
                     AdaptiveVoiceDiagnosticProbe.recordTransition(
@@ -450,7 +431,9 @@ public class AiForegroundService extends Service implements SensorEventListener 
             AiForegroundService svc = activeService;
             if (svc != null) {
                 svc.stopWakeAudioLoopAndReleaseMic();
-                boolean keepForNotifOrMedia = NotificationReaderService.isReaderEnabled(appCtx) || mediaActive;
+                boolean keepForNotifOrMedia = NotificationReaderService.isListenerConnected()
+                    || NotificationReaderService.isNotificationAccessGranted(appCtx)
+                    || mediaActive;
                 if (keepForNotifOrMedia) {
                     if (svc.mainHandler != null) {
                         svc.mainHandler.post(() -> {
@@ -466,11 +449,8 @@ public class AiForegroundService extends Service implements SensorEventListener 
                 }
             }
             FloatingBubbleService.dismissSession(appCtx, 0L);
-            reconcileBackgroundService(appCtx, safeReason);
             QuickAssistantTileService.requestTileSync(appCtx);
-            NotificationReaderTileService.requestTileSync(appCtx);
             ViLuongBridgePlugin.emitAssistantBackgroundStateChanged(appCtx, safeReason);
-            ViLuongBridgePlugin.emitQuickSettingsFeatureStateChanged(appCtx, safeReason);
             return true;
         }
 
@@ -490,51 +470,39 @@ public class AiForegroundService extends Service implements SensorEventListener 
         boolean startedOk = true;
         AiForegroundService svc = activeService;
         if (svc != null) {
-            boolean needsForegroundLaunch = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
-                && !ViLuongBridgePlugin.isAppInForeground() && !svc.micFgsActive;
-            if (needsForegroundLaunch) startedOk = false;
             if (svc.mainHandler != null) {
-                final boolean mayStartMicNow = !needsForegroundLaunch;
                 svc.mainHandler.post(() -> {
                     svc.ensureForegroundStartedSafely(false, null);
                     svc.syncProximitySensorRegistrationOnMain();
-                    if (mayStartMicNow && isWakeWordListeningActive()) {
+                    if (isWakeWordListeningActive()) {
                         svc.startLowPowerNoiseGateLoop();
-                    } else if (!isWakeWordListeningActive()) {
-                        svc.stopWakeAudioLoopAndReleaseMic();
                     }
                     svc.refreshPersistentNotificationOnMain();
                 });
             }
         } else {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
-                && !ViLuongBridgePlugin.isAppInForeground()) {
-                // Android 14+ requires a foreground-visible transition before starting a
-                // microphone FGS. Let the TileService launch MainActivity; don't start a
-                // media-only service and falsely report wake-word listening as active.
-                startedOk = false;
-                lastAudioRecordError = "Cần mở ứng dụng một lần để Android cấp trạng thái foreground cho microphone service.";
-            } else {
-                try {
-                    Intent serviceIntent = new Intent(appCtx, AiForegroundService.class);
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) appCtx.startForegroundService(serviceIntent);
-                    else appCtx.startService(serviceIntent);
-                } catch (Exception e) {
-                    startedOk = false;
-                    lastAudioRecordError = "Hệ thống Android hạn chế khởi chạy mic nền khi app đang đóng: " + e.getMessage();
-                    AdaptiveVoiceDiagnosticProbe.recordTransition(AdaptiveVoiceDiagnosticProbe.MODE_ERROR, lastAudioRecordError);
+            try {
+                Intent serviceIntent = new Intent(appCtx, AiForegroundService.class);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    appCtx.startForegroundService(serviceIntent);
+                } else {
+                    appCtx.startService(serviceIntent);
                 }
+            } catch (Exception e) {
+                startedOk = false;
+                lastAudioRecordError = "Hệ thống Android hạn chế khởi chạy mic nền khi app đang đóng: " + e.getMessage();
+                AdaptiveVoiceDiagnosticProbe.recordTransition(
+                    AdaptiveVoiceDiagnosticProbe.MODE_ERROR,
+                    lastAudioRecordError
+                );
             }
         }
 
         QuickAssistantTileService.requestTileSync(appCtx);
-        NotificationReaderTileService.requestTileSync(appCtx);
         ViLuongBridgePlugin.emitAssistantBackgroundStateChanged(appCtx, safeReason);
-        ViLuongBridgePlugin.emitQuickSettingsFeatureStateChanged(appCtx, safeReason);
         return startedOk;
     }
 
-    /** Reconciles the single shared FGS against two independent feature switches. */
     public static void reconcileBackgroundService(Context context, String reason) {
         if (context == null) return;
         Context app = context.getApplicationContext();
@@ -591,8 +559,6 @@ public class AiForegroundService extends Service implements SensorEventListener 
 
         try {
             obj.put("enabled", isBackgroundAssistantToggleActive());
-            obj.put("quickSettingsAssistantEnabled", quickSettingsAssistantEnabled);
-            obj.put("notificationReaderEnabled", NotificationReaderService.isReaderEnabled(appCtx));
             obj.put("assistantEnabled", assistantMasterEnabled);
             obj.put("wakeMicEnabled", wakeWordMasterEnabled);
             obj.put("lockScreenEnabled", lockScreenAssistantEnabled);
@@ -600,8 +566,6 @@ public class AiForegroundService extends Service implements SensorEventListener 
             obj.put("inPocketPaused", inPocketPaused);
             obj.put("micPermissionGranted", micGranted);
             obj.put("serviceRunning", isServiceRunning());
-            obj.put("assistantOverlayVisible", FloatingBubbleService.isOverlayVisible());
-            obj.put("assistantBubbleSessionActive", FloatingBubbleService.isSessionActive());
             obj.put("micFgsActive", isMicForegroundTypeActive());
             obj.put("audioRecordHealthy", audioRecordHealthy);
             obj.put("audioRecordError", getLastAudioRecordError());
@@ -638,7 +602,7 @@ public class AiForegroundService extends Service implements SensorEventListener 
     }
 
     public static void setWakeListenerPaused(boolean paused) {
-        boolean effectivePaused = paused || !quickSettingsAssistantEnabled || !assistantMasterEnabled || !wakeWordMasterEnabled || micManuallyPaused || inPocketPaused;
+        boolean effectivePaused = paused || !assistantMasterEnabled || !wakeWordMasterEnabled || micManuallyPaused || inPocketPaused;
         wakeListenerPaused = effectivePaused;
         AiForegroundService svc = activeService;
         if (svc != null) {
@@ -662,7 +626,7 @@ public class AiForegroundService extends Service implements SensorEventListener 
             && !NotificationReaderService.isNotificationAccessGranted(appCtx)) {
             return;
         }
-        boolean canWake = quickSettingsAssistantEnabled && assistantMasterEnabled && wakeWordMasterEnabled && !micManuallyPaused && !inPocketPaused;
+        boolean canWake = assistantMasterEnabled && wakeWordMasterEnabled && !micManuallyPaused && !inPocketPaused;
         if (!FloatingBubbleService.isSessionActive()) {
             wakeListenerPaused = !canWake;
         }
@@ -675,8 +639,6 @@ public class AiForegroundService extends Service implements SensorEventListener 
                     svc.syncProximitySensorRegistrationOnMain();
                     if (isWakeWordListeningActive()) {
                         svc.startLowPowerNoiseGateLoop();
-                    } else {
-                        svc.stopWakeAudioLoopAndReleaseMic();
                     }
                     svc.refreshPersistentNotificationOnMain();
                 });
@@ -784,28 +746,59 @@ public class AiForegroundService extends Service implements SensorEventListener 
 
     public static boolean isExactWakeWord(String transcript) {
         if (transcript == null) return false;
+        String norm = transcript
+            .toLowerCase(Locale.ROOT)
+            .replaceAll("[,.!?;:]+", " ")
+            .replaceAll("\\s+", " ")
+            .trim();
+        if (norm.isEmpty()) return false;
 
-        // Only accept a complete phrase at the beginning of the utterance. Do not
-        // treat generic speech, music lyrics, or legacy aliases as a wake command.
         String noAccent = stripAccentsLower(transcript)
             .replaceAll("[,.!?;:]+", " ")
             .replaceAll("\\s+", " ")
             .trim();
-        if (noAccent.isEmpty()) return false;
 
-        // Keep the explicit rejection for the commonly misheard politeness suffix.
         if (noAccent.equals("ok tro ly oi") || noAccent.startsWith("ok tro ly oi ")) {
             return false;
         }
 
-        String customNoAccent = stripAccentsLower(customWakeWord != null ? customWakeWord : "OK trợ lý")
+        String customNoAccent = stripAccentsLower(customWakeWord != null ? customWakeWord : "")
             .replaceAll("[,.!?;:]+", " ")
             .replaceAll("\\s+", " ")
             .trim();
-        boolean configuredPhraseMatches = customNoAccent.length() >= 2
-            && (noAccent.equals(customNoAccent) || noAccent.startsWith(customNoAccent + " "));
-        boolean defaultPhraseMatches = noAccent.equals("ok tro ly") || noAccent.startsWith("ok tro ly ");
-        return configuredPhraseMatches || defaultPhraseMatches;
+        if (customNoAccent.length() >= 2
+            && (noAccent.equals(customNoAccent) || noAccent.startsWith(customNoAccent + " "))) {
+            return true;
+        }
+
+        return norm.equals("ok trợ lý")
+            || norm.startsWith("ok trợ lý ")
+            || noAccent.equals("ok tro ly")
+            || noAccent.startsWith("ok tro ly ")
+            || noAccent.equals("o ke tro ly")
+            || noAccent.startsWith("o ke tro ly ")
+            || noAccent.equals("o ky tro ly")
+            || noAccent.startsWith("o ky tro ly ")
+            || noAccent.equals("oke tro ly")
+            || noAccent.startsWith("oke tro ly ")
+            || noAccent.equals("okay tro ly")
+            || noAccent.startsWith("okay tro ly ")
+            || noAccent.equals("okie tro ly")
+            || noAccent.startsWith("okie tro ly ")
+            || norm.equals("hey vĩ lương")
+            || norm.startsWith("hey vĩ lương ")
+            || norm.equals("hây vĩ lương")
+            || norm.startsWith("hây vĩ lương ")
+            || noAccent.equals("hey vi luong")
+            || noAccent.startsWith("hey vi luong ")
+            || noAccent.equals("hay vi luong")
+            || noAccent.startsWith("hay vi luong ")
+            || noAccent.equals("ay vi luong")
+            || noAccent.startsWith("ay vi luong ")
+            || noAccent.equals("chao vi luong")
+            || noAccent.startsWith("chao vi luong ")
+            || noAccent.equals("vi luong oi")
+            || noAccent.startsWith("vi luong oi ");
     }
 
     public static String extractAfterWakeWord(String transcript) {
@@ -936,7 +929,7 @@ public class AiForegroundService extends Service implements SensorEventListener 
         if (event == null || event.sensor == null || event.sensor.getType() != Sensor.TYPE_PROXIMITY) {
             return;
         }
-        if (!pocketDetectionEnabled || !quickSettingsAssistantEnabled || !assistantMasterEnabled) {
+        if (!pocketDetectionEnabled || !assistantMasterEnabled) {
             return;
         }
         float distance = (event.values != null && event.values.length > 0) ? event.values[0] : 5.0f;
@@ -944,14 +937,14 @@ public class AiForegroundService extends Service implements SensorEventListener 
         if (threshold <= 0f) threshold = 1.0f;
         boolean nearPocket = distance < threshold;
         if (nearPocket && !inPocketPaused) {
-            micWasEnabledBeforePocket = quickSettingsAssistantEnabled && assistantMasterEnabled && wakeWordMasterEnabled && !micManuallyPaused;
+            micWasEnabledBeforePocket = assistantMasterEnabled && wakeWordMasterEnabled && !micManuallyPaused;
             inPocketPaused = true;
             wakeCheckInProgress = false;
             syncWakePauseFromSavedState();
             ViLuongBridgePlugin.emitPocketStateChanged(true, true);
         } else if (!nearPocket && inPocketPaused) {
             inPocketPaused = false;
-            boolean shouldRestore = micWasEnabledBeforePocket && quickSettingsAssistantEnabled && assistantMasterEnabled && wakeWordMasterEnabled && !micManuallyPaused;
+            boolean shouldRestore = micWasEnabledBeforePocket && assistantMasterEnabled && wakeWordMasterEnabled && !micManuallyPaused;
             micWasEnabledBeforePocket = false;
             syncWakePauseFromSavedState();
             if (shouldRestore) {
@@ -1157,7 +1150,7 @@ public class AiForegroundService extends Service implements SensorEventListener 
                     playPausePi
                 ).build())
                 .addAction(new Notification.Action.Builder(android.R.drawable.ic_media_next, "Tiếp", nextPi).build())
-                .addAction(new Notification.Action.Builder(android.R.drawable.ic_media_pause, "Dừng", closePi).build());
+                .addAction(new Notification.Action.Builder(android.R.drawable.ic_menu_close_clear_cancel, "Đóng", closePi).build());
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
                 nb.setStyle(new Notification.MediaStyle()
@@ -1250,11 +1243,16 @@ public class AiForegroundService extends Service implements SensorEventListener 
             String action = intent != null ? intent.getAction() : null;
 
             ensureForegroundStartedSafely(fromBoot, action);
-            // updateMediaSessionState() may arrive just before this service is
-            // created. Re-publish the pending media snapshot now that the service
-            // is attached and running as a foreground mediaPlayback service.
-            if (mediaActive) {
-                syncMediaSessionOnMain();
+            if (isBackgroundAssistantToggleActive()
+                    && isWakeWordListeningActive()
+                    && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+                    && !micFgsActive
+                    && !ViLuongBridgePlugin.isAppInForeground()) {
+                Log.w(TAG, "BACKGROUND_MIC_NOT_ACTIVE: Android did not grant microphone foreground-service type while app is background; notification listener remains independent");
+                AdaptiveVoiceDiagnosticProbe.recordTransition(
+                    AdaptiveVoiceDiagnosticProbe.MODE_ERROR,
+                    "Không thể khôi phục nghe câu gọi khi ứng dụng đang nền: thiếu trạng thái foregroundServiceType microphone. Mở ứng dụng để khởi động lại quyền nghe nền."
+                );
             }
             syncProximitySensorRegistrationOnMain();
 
@@ -1286,27 +1284,10 @@ public class AiForegroundService extends Service implements SensorEventListener 
                 syncWakePauseFromSavedState();
             }
 
-            boolean readerNeedsService = NotificationReaderService.isReaderEnabled(this);
-            if (!isBackgroundAssistantToggleActive() && !readerNeedsService && !mediaActive) {
-                stopWakeAudioLoopAndReleaseMic();
-                stopForeground(true);
-                stopSelf(startId);
-                return START_NOT_STICKY;
-            }
-
-            if (NotificationReaderService.isReaderEnabled(this)
-                && NotificationReaderService.isNotificationAccessGranted(this)) {
-                NotificationReaderService.ensureRebindIfPermitted(this);
-                scheduleNotificationListenerKeepAlive();
-            } else {
-                notifKeepAliveScheduled = false;
-            }
-            if (isWakeWordListeningActive()
-                && (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE
-                    || micFgsActive || ViLuongBridgePlugin.isAppInForeground())) {
+            NotificationReaderService.ensureRebindIfPermitted(this);
+            scheduleNotificationListenerKeepAlive();
+            if (isWakeWordListeningActive()) {
                 startLowPowerNoiseGateLoop();
-            } else if (!isWakeWordListeningActive()) {
-                stopWakeAudioLoopAndReleaseMic();
             }
             refreshPersistentNotificationOnMain();
         } catch (Exception e) {
@@ -1337,10 +1318,6 @@ public class AiForegroundService extends Service implements SensorEventListener 
             @Override
             public void run() {
                 if (activeService == null) {
-                    notifKeepAliveScheduled = false;
-                    return;
-                }
-                if (!NotificationReaderService.isReaderEnabled(AiForegroundService.this)) {
                     notifKeepAliveScheduled = false;
                     return;
                 }
@@ -1404,11 +1381,6 @@ public class AiForegroundService extends Service implements SensorEventListener 
 
     private void startLowPowerNoiseGateLoop() {
         if (monitoringAudio || !isWakeWordListeningActive()) return;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
-            && !micFgsActive && !ViLuongBridgePlugin.isAppInForeground()) {
-            lastAudioRecordError = "Android 14+ chưa cho phép mở microphone khi service chưa có foreground microphone type.";
-            return;
-        }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             audioRecordHealthy = false;
             lastAudioRecordError = "Chưa cấp quyền Micro (RECORD_AUDIO).";
@@ -1455,7 +1427,7 @@ public class AiForegroundService extends Service implements SensorEventListener 
             } else {
                 AdaptiveVoiceDiagnosticProbe.recordTransition(
                     AdaptiveVoiceDiagnosticProbe.MODE_NOISE_GATE_FALLBACK,
-                    "KWS offline chưa khả dụng (" + kwsEngine.getStatusReason() + "). Noise gate chỉ đo mức âm thanh, không tự mở SpeechRecognizer để tránh gọi nhầm từ nhạc/TV."
+                    "KWS offline chưa khả dụng (" + kwsEngine.getStatusReason() + ") → chuyển sang Pre-VAD Noise Gate."
                 );
             }
 
@@ -1533,12 +1505,9 @@ public class AiForegroundService extends Service implements SensorEventListener 
                                         ViLuongBridgePlugin.emitAmbientDbLevel(db, currentLocked);
                                     }
                                 } else if (hotFrames >= 8) {
-                                    // A loud RMS/noise event is NOT a wake word. In the old
-                                    // fallback this opened Android SpeechRecognizer for music,
-                                    // TV and ordinary speech, producing repeated false wake UI.
-                                    // Fail closed when the local Vietnamese KWS model is absent;
-                                    // expose the model error in diagnostics instead of guessing.
                                     ViLuongBridgePlugin.emitAmbientDbLevel(db, currentLocked);
+                                    triggeredVoiceGate = true;
+                                    break;
                                 }
                             } else {
                                 hotFrames = 0;
@@ -1609,13 +1578,20 @@ public class AiForegroundService extends Service implements SensorEventListener 
                     coordinator.setWakeAudioRecordActive(false);
                 }
 
-                // Only a final, exact offline KWS match may enter the wake flow.
-                // Platform SpeechRecognizer is reserved for the explicit command-listening
-                // session after a wake word; it must never be launched by a volume threshold.
-                if (triggeredVoiceGate && !kwsMatchedTranscript.isEmpty()
-                    && monitoringAudio && isWakeWordListeningActive()) {
-                    wakeCheckInProgress = false;
-                    onNativeWakeWordConfirmed(kwsMatchedRemainder);
+                if (triggeredVoiceGate && monitoringAudio && isWakeWordListeningActive()) {
+                    if (!kwsMatchedTranscript.isEmpty()) {
+                        wakeCheckInProgress = false;
+                        onNativeWakeWordConfirmed(kwsMatchedRemainder);
+                    } else {
+                        runWakeWordRecognitionWindow();
+                        while (monitoringAudio && wakeCheckInProgress) {
+                            try {
+                                Thread.sleep(120);
+                            } catch (InterruptedException ignored) {
+                                break;
+                            }
+                        }
+                    }
                 }
             }
             monitoringAudio = false;
@@ -1669,12 +1645,6 @@ public class AiForegroundService extends Service implements SensorEventListener 
         if (!assistantMasterEnabled || !wakeWordMasterEnabled || micManuallyPaused || inPocketPaused) return;
         boolean locked = isDeviceLocked();
         if (locked && !lockScreenAssistantEnabled) return;
-        final long acceptedAt = System.currentTimeMillis();
-        if (wakeListenerPaused || acceptedAt - lastWakeAcceptedAtMs < WAKE_ACCEPT_DEBOUNCE_MS) {
-            Log.i(TAG, "Dropped duplicate/echo wake callback inside debounce window");
-            return;
-        }
-        lastWakeAcceptedAtMs = acceptedAt;
         final String cleanRem = remainder != null ? remainder.trim() : "";
 
         // Acknowledge every genuine wake phrase before reopening the microphone.

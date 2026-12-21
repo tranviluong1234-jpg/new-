@@ -3,15 +3,12 @@ import { createPortal } from 'react-dom';
 import { CalendarReminderRecord, Customer, GoogleUserProfile, Order } from '../types/app';
 import { stripAccentsLower } from '../utils/assistantEngine';
 import { registerBackModalHandler } from '../utils/backNavigation';
-import { withActionTimeout } from '../utils/asyncActionGuard';
-import { formatVND, normalizeVNPhone, normalizeVNPhoneInput, normalizeVietnameseAddress, normalizeVietnamesePersonName } from '../utils/format';
+import { formatVND, normalizeVNPhone } from '../utils/format';
 import { buildGoogleCalendarPrefillUrl } from '../services/googleCalendar';
-import { nativeCallPhone, nativeOpenZalo, nativePickContactPhone } from '../utils/capacitorBridge';
+import { nativeCallPhone, nativeOpenZalo } from '../utils/capacitorBridge';
 import { showFloatingToast } from '../services/toastBus';
 import { Icon3D } from './Icon3D';
 import { OsmMapModal } from './OsmMapModal';
-import { CategoryManagerModal } from './CategoryManagerModal';
-import { ClassificationConfig, inferCustomerCategory } from '../services/classificationStore';
 
 export interface CustomerCalendarSyncActionResult {
   ok: boolean;
@@ -20,10 +17,6 @@ export interface CustomerCalendarSyncActionResult {
   needsConfirmCount: number;
   message: string;
 }
-
-
-const withCustomerSyncTimeout = <T,>(promise: Promise<T>, timeoutMs = 15_000, label = 'Đồng bộ khách hàng'): Promise<T> =>
-  withActionTimeout(promise, timeoutMs, label);
 
 interface TabCustomersProps {
   customers: Customer[];
@@ -39,9 +32,6 @@ interface TabCustomersProps {
   onOrderForCustomer: (customer: Customer) => void;
   onEditOrder?: (order: Order) => void;
   onDeleteOrder?: (orderId: string) => void;
-  onSaveCustomer?: (customerId: string, patch: Pick<Customer, 'name' | 'phone' | 'address'>) => void;
-  onDeleteCustomer?: (customerId: string) => void;
-  onSyncAllContacts?: () => Promise<{ added: number; updated: number; failed: number; skipped: number; errors?: string[]; permissionDenied?: boolean }>; 
   onSpeakAction: (text: string) => void;
   onSyncCustomerCalendar: (
     customer: Customer,
@@ -52,10 +42,6 @@ interface TabCustomersProps {
     reminder: CalendarReminderRecord,
     allowPatchExisting?: boolean
   ) => Promise<{ ok: boolean; authRequired?: boolean; message: string }>;
-  classification: ClassificationConfig;
-  onClassificationChange: (next: ClassificationConfig) => void;
-  onUpdateCustomerCategory: (customerId: string, category: string, manual: boolean) => void;
-  onRerunCategorization: () => void;
 }
 
 function doesRecordBelongToCustomer(
@@ -103,22 +89,12 @@ export const TabCustomers: React.FC<TabCustomersProps> = ({
   onOrderForCustomer,
   onEditOrder,
   onDeleteOrder,
-  onSaveCustomer,
-  onDeleteCustomer,
-  onSyncAllContacts,
   onSpeakAction,
   onSyncCustomerCalendar,
   onSignInAndSyncCustomer,
   onSyncSingleReminder,
-  classification,
-  onClassificationChange,
-  onUpdateCustomerCategory,
-  onRerunCategorization,
 }) => {
   const [search, setSearch] = useState('');
-  const [selectedGroup, setSelectedGroup] = useState('Tất cả');
-  const [categoryManagerOpen, setCategoryManagerOpen] = useState(false);
-  useEffect(() => { if (selectedGroup !== 'Tất cả' && !classification.customerGroups.some(g => g.name === selectedGroup)) setSelectedGroup('Tất cả'); }, [classification.customerGroups, selectedGroup]);
   const [mapTarget, setMapTarget] = useState<Customer | null>(null);
   const [calendarTarget, setCalendarTarget] = useState<Customer | null>(null);
   const [syncBusy, setSyncBusy] = useState(false);
@@ -126,12 +102,6 @@ export const TabCustomers: React.FC<TabCustomersProps> = ({
   const [confirmPatchPending, setConfirmPatchPending] = useState(false);
   const [heldCustomerId, setHeldCustomerId] = useState<string | null>(null);
   const [confirmDeleteOrderId, setConfirmDeleteOrderId] = useState<string | null>(null);
-  const [confirmDeleteCustomerId, setConfirmDeleteCustomerId] = useState<string | null>(null);
-  const [editingCustomer, setEditingCustomer] = useState<Customer | null>(null);
-  const [customerEditError, setCustomerEditError] = useState('');
-  const [contactSyncBusy, setContactSyncBusy] = useState(false);
-  const [contactSyncSummary, setContactSyncSummary] = useState('');
-  const [contactSyncDetails, setContactSyncDetails] = useState<string[]>([]);
   const holdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const holdStartRef = useRef<{ x: number; y: number } | null>(null);
 
@@ -160,45 +130,7 @@ export const TabCustomers: React.FC<TabCustomersProps> = ({
     if (!holdTimerRef.current || !holdStartRef.current) return;
     const dx = event.clientX - holdStartRef.current.x;
     const dy = event.clientY - holdStartRef.current.y;
-    if (Math.hypot(dx, dy) > 10) clearCustomerHold();
-  };
-
-  const beginEditCustomer = (customer: Customer) => {
-    setHeldCustomerId(null);
-    setConfirmDeleteCustomerId(null);
-    setCustomerEditError('');
-    setEditingCustomer({ ...customer });
-  };
-
-  const saveEditedCustomer = (event: React.FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (!editingCustomer) return;
-    const name = normalizeVietnamesePersonName(editingCustomer.name);
-    const phone = normalizeVNPhoneInput(editingCustomer.phone || '');
-    const address = normalizeVietnameseAddress(editingCustomer.address || '');
-    if (!name) {
-      setCustomerEditError('Vui lòng nhập tên khách hàng.');
-      return;
-    }
-    setCustomerEditError('');
-    onSaveCustomer?.(editingCustomer.id, { name, phone, address });
-    setEditingCustomer(null);
-    showFloatingToast({ severity: 'success', title: 'Đã cập nhật khách hàng', message: name });
-  };
-
-  const pickCustomerPhone = async () => {
-    setCustomerEditError('');
-    const picked = await nativePickContactPhone();
-    if (picked?.picked && picked.phone && editingCustomer) {
-      setEditingCustomer((current) => current ? {
-        ...current,
-        phone: normalizeVNPhoneInput(picked.phone),
-        name: current.name.trim() ? current.name : normalizeVietnamesePersonName(picked.name || ''),
-      } : current);
-      return;
-    }
-    if (picked?.cancelled) return;
-    setCustomerEditError(picked?.error || 'Không mở được danh bạ Android. Hãy thử lại trên thiết bị.');
+    if (Math.hypot(dx, dy) > 12) clearCustomerHold();
   };
 
   useEffect(() => {
@@ -209,20 +141,12 @@ export const TabCustomers: React.FC<TabCustomersProps> = ({
     });
   }, [calendarTarget]);
 
-  useEffect(() => {
-    if (!editingCustomer) return;
-    return registerBackModalHandler('customers-edit-modal', () => {
-      setEditingCustomer(null);
-      setCustomerEditError('');
-      return true;
-    });
-  }, [editingCustomer]);
-
-  const filtered = customers.filter((c) => {
-    const matchesSearch = c.name.toLowerCase().includes(search.toLowerCase()) || c.phone.includes(search) || c.lastProduct.toLowerCase().includes(search.toLowerCase());
-    const group = c.category || inferCustomerCategory(c, orders, classification.customerGroups);
-    return matchesSearch && (selectedGroup === 'Tất cả' || group === selectedGroup);
-  });
+  const filtered = customers.filter(
+    (c) =>
+      c.name.toLowerCase().includes(search.toLowerCase()) ||
+      c.phone.includes(search) ||
+      c.lastProduct.toLowerCase().includes(search.toLowerCase())
+  );
 
   const customerReminders = useMemo(() => {
     if (!calendarTarget) return [];
@@ -267,7 +191,7 @@ export const TabCustomers: React.FC<TabCustomersProps> = ({
     setSyncBusy(true);
     setSyncFeedback('');
     try {
-      const res = await withCustomerSyncTimeout(onSyncCustomerCalendar(calendarTarget, { allowPatchExisting }), 20_000, 'Đồng bộ Google Lịch');
+      const res = await onSyncCustomerCalendar(calendarTarget, { allowPatchExisting });
       setSyncFeedback(res.message);
       if (res.needsConfirmCount > 0 && !allowPatchExisting) {
         setConfirmPatchPending(true);
@@ -277,8 +201,6 @@ export const TabCustomers: React.FC<TabCustomersProps> = ({
       if (res.ok && res.syncedCount > 0) {
         onSpeakAction(res.message);
       }
-    } catch (error) {
-      setSyncFeedback(error instanceof Error ? error.message : 'Không đồng bộ được lịch khách hàng.');
     } finally {
       setSyncBusy(false);
     }
@@ -289,7 +211,7 @@ export const TabCustomers: React.FC<TabCustomersProps> = ({
     setSyncBusy(true);
     setSyncFeedback('');
     try {
-      const res = await withCustomerSyncTimeout(onSignInAndSyncCustomer(calendarTarget), 30_000, 'Đăng nhập và đồng bộ Google Lịch');
+      const res = await onSignInAndSyncCustomer(calendarTarget);
       setSyncFeedback(res.message);
       if (res.needsConfirmCount > 0) {
         setConfirmPatchPending(true);
@@ -297,8 +219,6 @@ export const TabCustomers: React.FC<TabCustomersProps> = ({
       if (res.ok) {
         onSpeakAction(res.message);
       }
-    } catch (error) {
-      setSyncFeedback(error instanceof Error ? error.message : 'Không đăng nhập hoặc đồng bộ được lịch khách hàng.');
     } finally {
       setSyncBusy(false);
     }
@@ -323,24 +243,6 @@ export const TabCustomers: React.FC<TabCustomersProps> = ({
             </p>
           </div>
         </div>
-        <button type="button" disabled={contactSyncBusy || customers.length === 0} onClick={async () => {
-          if (!onSyncAllContacts) return;
-          setContactSyncBusy(true);
-          setContactSyncSummary('');
-          setContactSyncDetails([]);
-          try {
-            const result = await withCustomerSyncTimeout(onSyncAllContacts(), 30_000, 'Đồng bộ danh bạ');
-            const prefix = result.permissionDenied ? 'Chưa đồng bộ được vì thiếu quyền danh bạ. ' : 'Đồng bộ hoàn tất. ';
-            setContactSyncSummary(`${prefix}Thêm ${result.added}, cập nhật ${result.updated}, lỗi ${result.failed}, bỏ qua ${result.skipped}.`);
-            setContactSyncDetails(result.errors || []);
-          } catch (error) {
-            const message = error instanceof Error ? error.message : String(error);
-            setContactSyncSummary(`Đồng bộ thất bại: ${message}`);
-            setContactSyncDetails([message]);
-          } finally {
-            setContactSyncBusy(false);
-          }
-        }} className="shrink-0 min-h-[42px] px-3 rounded-xl btn-glass-3d text-xs font-extrabold">{contactSyncBusy ? 'Đang đồng bộ…' : 'Đồng bộ danh bạ'}</button>
         <div className="flex items-center gap-2 w-full sm:w-72">
           <Icon3D name="search" size={36} />
           <input
@@ -351,24 +253,7 @@ export const TabCustomers: React.FC<TabCustomersProps> = ({
             className="w-full min-h-[44px] px-4 text-sm app-input"
           />
         </div>
-        {contactSyncSummary && <div className="basis-full space-y-1.5" role="status" aria-live="polite">
-          <p className="text-xs font-bold app-text-muted">{contactSyncSummary}</p>
-          {contactSyncDetails.length > 0 && <ul className="max-h-36 overflow-y-auto space-y-1 rounded-xl border border-amber-300/40 bg-amber-50/50 dark:bg-amber-950/20 p-2 text-[11px] app-text-muted">
-            {contactSyncDetails.slice(0, 12).map((detail, index) => <li key={`${index}-${detail}`}>{detail}</li>)}
-            {contactSyncDetails.length > 12 && <li>… còn {contactSyncDetails.length - 12} chi tiết khác. Xem log VL_CONTACT_SYNC.</li>}
-          </ul>}
-        </div>}
       </div>
-
-      <div className="flex items-center gap-2 overflow-x-auto pb-1 -mx-1 px-1 touch-pan-x" role="group" aria-label="Lọc nhóm khách hàng">
-        {['Tất cả', ...classification.customerGroups.map(g => g.name)].map(group => {
-          const count = group === 'Tất cả' ? customers.length : customers.filter(c => (c.category || inferCustomerCategory(c, orders, classification.customerGroups)) === group).length;
-          return <button key={group} type="button" onClick={() => setSelectedGroup(group)} aria-pressed={selectedGroup === group} className={`shrink-0 min-h-[34px] rounded-full px-3 text-[11px] font-bold border ${selectedGroup === group ? 'bg-violet-600 text-white border-violet-600' : 'btn-glass-secondary'}`}>{group} ({count})</button>;
-        })}
-        <button type="button" onClick={() => setCategoryManagerOpen(true)} className="shrink-0 min-h-[34px] rounded-full px-3 text-[11px] font-extrabold btn-glass-3d">+ Thêm nhóm</button>
-        <button type="button" onClick={onRerunCategorization} className="shrink-0 min-h-[34px] rounded-full px-3 text-[11px] font-bold btn-glass-secondary">Chạy lại tự động phân loại</button>
-      </div>
-      <CategoryManagerModal open={categoryManagerOpen} title="Quản lý nhóm khách hàng" categories={classification.customerGroups} onClose={() => setCategoryManagerOpen(false)} onSave={(customerGroups) => onClassificationChange({ ...classification, customerGroups })} />
 
       {filtered.length === 0 ? (
         <div className="app-card p-12 text-center space-y-2">
@@ -399,56 +284,50 @@ export const TabCustomers: React.FC<TabCustomersProps> = ({
                 onPointerUp={clearCustomerHold}
                 onPointerCancel={clearCustomerHold}
                 onPointerLeave={clearCustomerHold}
-                onContextMenu={(event) => {
-                  event.preventDefault();
-                  clearCustomerHold();
-                  setConfirmDeleteOrderId(null);
-                  setConfirmDeleteCustomerId(null);
-                  setHeldCustomerId(customer.id);
-                }}
-                className={`app-card app-card-interactive relative p-5 space-y-4 border select-none touch-pan-y ${currentDebt > 0 ? 'border-red-500/90 ring-1 ring-red-400/35' : 'border-transparent'}`}
+                onContextMenu={(event) => event.preventDefault()}
+                className={`app-card app-card-interactive p-5 space-y-4 border select-none touch-pan-y ${currentDebt > 0 ? 'border-red-500/90 ring-1 ring-red-400/35' : 'border-transparent'}`}
               >
-                {heldCustomerId === customer.id && (
-                  <div className="relative z-30 rounded-xl border border-purple-400/50 bg-purple-500/10 p-3 space-y-3 pointer-events-auto">
-                    <div className="flex items-center justify-between gap-2">
-                      <p className="text-xs font-extrabold">THAO TÁC KHÁCH HÀNG</p>
-                      <button type="button" onPointerDown={(e) => e.stopPropagation()} onClick={() => setHeldCustomerId(null)} className="btn-glass-secondary min-h-[32px] px-3 text-[11px] font-bold">Đóng</button>
-                    </div>
-                    {confirmDeleteCustomerId === customer.id ? (
-                      <div className="space-y-2">
-                        <p className="text-xs font-semibold text-red-700 dark:text-red-300">Xóa hồ sơ khách hàng {customer.name}? Các đơn hàng và lịch sử giao dịch cũ vẫn được giữ nguyên.</p>
-                        <div className="flex flex-wrap gap-2">
+                {heldCustomerId === customer.id && latestOrder && (
+                  <div className="rounded-xl border border-purple-400/50 bg-purple-500/10 p-3 space-y-2">
+                    <p className="text-xs font-extrabold">THAO TÁC ĐƠN GẦN NHẤT · #{latestOrder.orderCode}</p>
+                    {confirmDeleteOrderId === latestOrder.id ? (
+                      <>
+                        <p className="text-xs font-semibold text-red-700 dark:text-red-300">
+                          Xóa đơn này? Thao tác sẽ xóa đơn và các lịch giao máy/bảo hành liên quan.
+                        </p>
+                        <div className="flex gap-2">
                           <button type="button" onPointerDown={(e) => e.stopPropagation()} onClick={() => {
-                            onDeleteCustomer?.(customer.id);
-                            setConfirmDeleteCustomerId(null);
+                            onDeleteOrder?.(latestOrder.id);
+                            setConfirmDeleteOrderId(null);
                             setHeldCustomerId(null);
-                          }} className="min-h-[40px] rounded-xl bg-red-600 px-4 text-xs font-extrabold text-white touch-manipulation">Xác nhận xóa khách</button>
-                          <button type="button" onPointerDown={(e) => e.stopPropagation()} onClick={() => setConfirmDeleteCustomerId(null)} className="btn-glass-secondary min-h-[40px] px-4 text-xs font-bold">Hủy</button>
+                          }} className="min-h-[40px] rounded-xl bg-red-600 px-4 text-xs font-extrabold text-white">
+                            Xác nhận xóa
+                          </button>
+                          <button type="button" onPointerDown={(e) => e.stopPropagation()} onClick={() => setConfirmDeleteOrderId(null)} className="btn-glass-secondary min-h-[40px] px-4 text-xs font-bold">
+                            Hủy
+                          </button>
                         </div>
-                      </div>
+                      </>
                     ) : (
                       <div className="flex flex-wrap gap-2">
-                        <button type="button" onPointerDown={(e) => e.stopPropagation()} onClick={() => beginEditCustomer(customer)} className="btn-glass-3d min-h-[40px] px-4 text-xs font-extrabold touch-manipulation">Sửa khách hàng</button>
-                        <button type="button" onPointerDown={(e) => e.stopPropagation()} onClick={() => setConfirmDeleteCustomerId(customer.id)} className="min-h-[40px] rounded-xl border border-red-500/50 bg-red-500/10 px-4 text-xs font-extrabold text-red-700 dark:text-red-300 touch-manipulation">Xóa khách hàng</button>
+                        {onEditOrder && (
+                          <button type="button" onPointerDown={(e) => e.stopPropagation()} onClick={() => {
+                            setHeldCustomerId(null);
+                            onEditOrder(latestOrder);
+                          }} className="btn-glass-3d min-h-[40px] px-4 text-xs font-extrabold">
+                            Sửa đơn
+                          </button>
+                        )}
+                        {onDeleteOrder && (
+                          <button type="button" onPointerDown={(e) => e.stopPropagation()} onClick={() => setConfirmDeleteOrderId(latestOrder.id)} className="min-h-[40px] rounded-xl border border-red-500/50 bg-red-500/10 px-4 text-xs font-extrabold text-red-700 dark:text-red-300">
+                            Xóa đơn
+                          </button>
+                        )}
+                        <button type="button" onPointerDown={(e) => e.stopPropagation()} onClick={() => setHeldCustomerId(null)} className="btn-glass-secondary min-h-[40px] px-4 text-xs font-bold">
+                          Đóng
+                        </button>
                       </div>
                     )}
-                    {latestOrder && <div className="border-t border-purple-400/25 pt-2 space-y-2">
-                      <p className="text-[11px] font-extrabold">ĐƠN GẦN NHẤT · #{latestOrder.orderCode}</p>
-                      {confirmDeleteOrderId === latestOrder.id ? (
-                        <>
-                          <p className="text-xs font-semibold text-red-700 dark:text-red-300">Xóa đơn này? Thao tác sẽ xóa đơn và các lịch giao máy/bảo hành liên quan.</p>
-                          <div className="flex gap-2">
-                            <button type="button" onPointerDown={(e) => e.stopPropagation()} onClick={() => { onDeleteOrder?.(latestOrder.id); setConfirmDeleteOrderId(null); setHeldCustomerId(null); }} className="min-h-[40px] rounded-xl bg-red-600 px-4 text-xs font-extrabold text-white">Xác nhận xóa đơn</button>
-                            <button type="button" onPointerDown={(e) => e.stopPropagation()} onClick={() => setConfirmDeleteOrderId(null)} className="btn-glass-secondary min-h-[40px] px-4 text-xs font-bold">Hủy</button>
-                          </div>
-                        </>
-                      ) : (
-                        <div className="flex flex-wrap gap-2">
-                          {onEditOrder && <button type="button" onPointerDown={(e) => e.stopPropagation()} onClick={() => { setHeldCustomerId(null); onEditOrder(latestOrder); }} className="btn-glass-secondary min-h-[36px] px-3 text-[11px] font-bold">Sửa đơn</button>}
-                          {onDeleteOrder && <button type="button" onPointerDown={(e) => e.stopPropagation()} onClick={() => setConfirmDeleteOrderId(latestOrder.id)} className="btn-glass-secondary min-h-[36px] px-3 text-[11px] font-bold text-red-700 dark:text-red-300">Xóa đơn</button>}
-                        </div>
-                      )}
-                    </div>}
                   </div>
                 )}
                 {currentDebt > 0 && (
@@ -464,26 +343,8 @@ export const TabCustomers: React.FC<TabCustomersProps> = ({
                     </div>
                     <h3 className="text-base font-extrabold mt-1 truncate">{customer.name}</h3>
                     <p className="text-sm font-mono tabular-nums app-text-muted">{customer.phone}</p>
-                    <select value={customer.category || inferCustomerCategory(customer, orders, classification.customerGroups)} onChange={(e) => onUpdateCustomerCategory(customer.id, e.target.value, true)} className="mt-2 max-w-full min-h-[34px] rounded-lg px-2 text-[11px] app-input" aria-label={`Nhóm của ${customer.name}`}>
-                      {classification.customerGroups.map(group => <option key={group.id} value={group.name}>{group.name}</option>)}
-                    </select>
                   </div>
-                  <div className="text-right shrink-0 flex flex-col items-end gap-1">
-                    <button
-                      type="button"
-                      aria-label={`Thao tác khách hàng ${customer.name}`}
-                      title="Sửa hoặc xóa khách hàng"
-                      onPointerDown={(event) => event.stopPropagation()}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        setConfirmDeleteOrderId(null);
-                        setConfirmDeleteCustomerId(null);
-                        setHeldCustomerId((current) => current === customer.id ? null : customer.id);
-                      }}
-                      className="relative z-20 pointer-events-auto touch-manipulation min-h-[32px] min-w-[36px] rounded-full border border-white/60 bg-white/35 px-2 text-lg font-black leading-none cursor-pointer"
-                    >
-                      …
-                    </button>
+                  <div className="text-right shrink-0">
                     <p className="text-xs app-text-muted">Tổng mua</p>
                     <p className="text-sm font-extrabold font-mono tabular-nums">
                       {formatVND(customer.totalSpent)}
@@ -810,14 +671,12 @@ export const TabCustomers: React.FC<TabCustomersProps> = ({
                                 onClick={async () => {
                                   setSyncBusy(true);
                                   try {
-                                    const res = await withCustomerSyncTimeout(onSyncSingleReminder(
+                                    const res = await onSyncSingleReminder(
                                       rem,
                                       Boolean(rem.googleEventId)
-                                    ), 20_000, 'Đồng bộ lịch hẹn');
+                                    );
                                     setSyncFeedback(res.message);
                                     if (res.ok) onSpeakAction(res.message);
-                                  } catch (error) {
-                                    setSyncFeedback(error instanceof Error ? error.message : 'Đồng bộ lịch hẹn thất bại.');
                                   } finally {
                                     setSyncBusy(false);
                                   }
@@ -876,53 +735,6 @@ export const TabCustomers: React.FC<TabCustomersProps> = ({
           </div>,
           document.body
         )}
-      {editingCustomer && createPortal(
-        <div
-          className="fixed inset-0 z-[2147483500] flex items-center justify-center bg-slate-950/60 backdrop-blur-md p-3 sm:p-5"
-          onMouseDown={(event) => { if (event.target === event.currentTarget) setEditingCustomer(null); }}
-          onTouchMove={(event) => event.stopPropagation()}
-        >
-          <form
-            role="dialog"
-            aria-modal="true"
-            aria-label="Sửa thông tin khách hàng"
-            onSubmit={saveEditedCustomer}
-            onClick={(event) => event.stopPropagation()}
-            className="app-card relative flex w-full max-w-xl max-h-[88dvh] min-h-0 flex-col overflow-hidden rounded-[26px] p-4 sm:p-5 shadow-2xl"
-          >
-            <div className="mb-3 flex items-center justify-between gap-3">
-              <div className="min-w-0">
-                <h2 className="text-lg font-extrabold">Sửa khách hàng</h2>
-                <p className="text-xs app-text-muted">Thông tin hồ sơ khách; lịch sử đơn hàng được giữ nguyên.</p>
-              </div>
-              <button type="button" onClick={() => setEditingCustomer(null)} className="btn-glass-secondary min-h-[40px] shrink-0 px-3 text-xs font-bold">Đóng</button>
-            </div>
-            <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain space-y-3 pb-8" style={{ WebkitOverflowScrolling: 'touch' }}>
-              <label className="block space-y-1.5">
-                <span className="text-xs font-bold">Tên khách hàng</span>
-                <input autoFocus value={editingCustomer.name} onChange={(event) => setEditingCustomer((current) => current ? { ...current, name: event.target.value } : current)} onBlur={() => setEditingCustomer((current) => current ? { ...current, name: normalizeVietnamesePersonName(current.name) } : current)} className="app-input min-h-[46px] w-full px-3.5 text-sm" placeholder="Tên khách hàng" />
-              </label>
-              <label className="block space-y-1.5">
-                <span className="text-xs font-bold">Số điện thoại / Zalo</span>
-                <div className="flex items-center gap-2">
-                  <input type="tel" value={editingCustomer.phone || ''} onChange={(event) => setEditingCustomer((current) => current ? { ...current, phone: normalizeVNPhoneInput(event.target.value) } : current)} className="app-input min-h-[46px] min-w-0 flex-1 px-3.5 text-sm font-mono" placeholder="09xx xxx xxx" />
-                  <button type="button" onClick={() => void pickCustomerPhone()} aria-label="Chọn số từ danh bạ" title="Chọn số từ danh bạ thiết bị" className="btn-glass-secondary min-h-[46px] shrink-0 px-3 text-lg touch-manipulation">📒</button>
-                </div>
-              </label>
-              <label className="block space-y-1.5">
-                <span className="text-xs font-bold">Địa chỉ</span>
-                <textarea rows={2} value={editingCustomer.address || ''} onChange={(event) => setEditingCustomer((current) => current ? { ...current, address: event.target.value } : current)} onBlur={() => setEditingCustomer((current) => current ? { ...current, address: normalizeVietnameseAddress(current.address || '') } : current)} className="app-input min-h-[72px] w-full resize-y whitespace-normal break-words px-3.5 py-2.5 text-sm" placeholder="Địa chỉ khách hàng" />
-              </label>
-              {customerEditError && <p role="alert" className="rounded-xl bg-rose-500/10 p-3 text-xs font-semibold text-rose-700 dark:text-rose-300">{customerEditError}</p>}
-            </div>
-            <div className="flex flex-wrap justify-end gap-2 border-t border-white/30 pt-3">
-              <button type="button" onClick={() => setEditingCustomer(null)} className="btn-glass-secondary min-h-[44px] px-4 text-sm font-bold">Hủy</button>
-              <button type="submit" className="btn-glass-3d min-h-[44px] px-5 text-sm font-extrabold">Lưu khách hàng</button>
-            </div>
-          </form>
-        </div>,
-        document.body
-      )}
     </div>
   );
 };

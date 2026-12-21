@@ -37,7 +37,6 @@ import {
   X,
 } from 'lucide-react';
 import { lookupProductsPublic } from '../services/publicWebLookup';
-import { getNetworkGuardStatus, subscribeNetworkGuardStatus } from '../services/networkGuard';
 import { resolveApiUrl } from '../utils/aiDiagnostics';
 import { speakVietnamese, stopAllSpeech } from '../utils/tts';
 import {
@@ -57,8 +56,6 @@ import {
   extractDomainFromUrl,
   extractYouTubeVideoId,
   isInformationalWebQuery,
-  isAccountLoginQuery,
-  isGoogleOAuthUrl,
   formatCompactVnd,
   getSourceLabel,
   inferPackageForUrl,
@@ -219,7 +216,9 @@ export const AssistantMiniBrowser = forwardRef<
   const [newSourceName, setNewSourceName] = useState('');
   const [newSourceTemplate, setNewSourceTemplate] = useState('');
   const [newSourceError, setNewSourceError] = useState<string | null>(null);
-  const [isOnline, setIsOnline] = useState<boolean>(() => getNetworkGuardStatus() === 'online');
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
   const [voiceListening, setVoiceListening] = useState(false);
   const [nativeProgress, setNativeProgress] = useState(0);
   const [nativeCanGoBack, setNativeCanGoBack] = useState(false);
@@ -260,18 +259,22 @@ export const AssistantMiniBrowser = forwardRef<
     []
   );
 
-  // Local browser offline UI follows the app-wide verified NetworkGuard state.
+  // Track device network connectivity cleanly
   useEffect(() => {
-    const applyNetworkState = (status: 'online' | 'offline') => {
-      const online = status === 'online';
-      setIsOnline(online);
-      if (!online && useNativeWv) {
+    const handleOnline = () => setIsOnline(true);
+    const handleOffline = () => {
+      setIsOnline(false);
+      if (useNativeWv) {
         lastSyncedBoundsRef.current = '';
         nativeSetEmbeddedBrowserBounds({ x: 0, y: 0, width: 0, height: 0, visible: false });
       }
     };
-    applyNetworkState(getNetworkGuardStatus());
-    return subscribeNetworkGuardStatus((next) => applyNetworkState(next));
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
   }, [useNativeWv]);
 
   // Listen to native Android EmbeddedBrowserManager events
@@ -364,7 +367,7 @@ export const AssistantMiniBrowser = forwardRef<
     ) => {
       const cleanQ = query.trim();
       if (!cleanQ) return;
-      if (getNetworkGuardStatus() === 'offline') {
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
         setIsOnline(false);
         updateTab(tabId, (prev) => ({
           ...prev,
@@ -563,51 +566,13 @@ export const AssistantMiniBrowser = forwardRef<
       setShowHistory(false);
       setNativeAlert(null);
 
-      // Account/sign-in requests are real website navigation, never product searches.
-      // Google OAuth must leave the embedded WebView and use the system browser/Custom Tab.
-      const accountLoginRequested = isAccountLoginQuery(trimmed);
-      if (!looksLikeDirectUrl(trimmed) && accountLoginRequested) {
-        const normalized = trimmed.toLowerCase();
-        const loginUrl = /(google|gmail|youtube)/.test(normalized)
-          ? 'https://accounts.google.com/'
-          : /(microsoft|outlook)/.test(normalized)
-            ? 'https://login.live.com/'
-            : normalized.includes('facebook')
-              ? 'https://www.facebook.com/login/'
-              : normalized.includes('zalo')
-                ? 'https://id.zalo.me/'
-                : `https://www.google.com/search?q=${encodeURIComponent(trimmed)}`;
-        const domain = extractDomainFromUrl(loginUrl);
-        const snap: NavSnapshot = { source: 'web', query: trimmed, pageUrl: loginUrl, pageTitle: `Đăng nhập · ${domain}`, videoId: null, compareMode: false };
-        const nav = pushSnapshot(tab, snap);
-        updateTab(tab.id, (prev) => ({ ...prev, ...snap, inputValue: trimmed, label: `Đăng nhập ${domain}`.slice(0, 22), reloadNonce: prev.reloadNonce + 1, ...nav }));
-        setCompactChrome(true);
-        setIframeLoading(false);
-        void nativeOpenExternalUrl(loginUrl);
-        showFloatingToast({ severity: 'info', title: 'Mở trang đăng nhập', message: 'Đã chuyển sang trình duyệt hệ thống để đăng nhập an toàn.' });
-        setHistory((prev) => appendBrowserHistory(prev, { query: trimmed, source: 'web', url: loginUrl, title: `Đăng nhập · ${domain}` }));
-        return;
-      }
-
       // Direct URL navigation
       const directUrl = looksLikeDirectUrl(trimmed);
       if (directUrl) {
-        if (isGoogleOAuthUrl(directUrl)) {
-          const domain = extractDomainFromUrl(directUrl);
-          const snap: NavSnapshot = { source: 'web', query: trimmed, pageUrl: directUrl, pageTitle: domain, videoId: null, compareMode: false };
-          const nav = pushSnapshot(tab, snap);
-          updateTab(tab.id, (prev) => ({ ...prev, ...snap, inputValue: trimmed, label: domain.slice(0, 22), reloadNonce: prev.reloadNonce + 1, ...nav }));
-          setCompactChrome(true);
-          setIframeLoading(false);
-          void nativeOpenExternalUrl(directUrl);
-          showFloatingToast({ severity: 'info', title: 'Đăng nhập Google', message: 'Trang đăng nhập Google được mở bằng trình duyệt hệ thống, không nhúng trong WebView.' });
-          setHistory((prev) => appendBrowserHistory(prev, { query: domain, source: 'web', url: directUrl, title: domain }));
-          return;
-        }
         const ytId = extractYouTubeVideoId(directUrl);
         const domain = extractDomainFromUrl(directUrl);
         const snap: NavSnapshot = {
-          source: ytId ? 'youtube' : 'web',
+          source: ytId ? 'youtube' : tab.source === 'more' ? 'web' : tab.source,
           query: tab.query,
           pageUrl: ytId ? null : directUrl,
           pageTitle: domain,
@@ -919,7 +884,7 @@ export const AssistantMiniBrowser = forwardRef<
   const handleReload = useCallback(() => {
     const tab = activeTabRef.current;
     if (!tab) return;
-    setIsOnline(getNetworkGuardStatus() === 'online');
+    setIsOnline(typeof navigator !== 'undefined' ? navigator.onLine : true);
     setNativeAlert(null);
     if (tab.pageUrl) {
       if (useNativeWv) {
@@ -1077,7 +1042,6 @@ export const AssistantMiniBrowser = forwardRef<
     isOnline &&
     Boolean(activeTab?.pageUrl) &&
     !activeTab?.videoId &&
-    !isGoogleOAuthUrl(activeTab?.pageUrl ?? '') &&
     !showHistory &&
     !(nativeAlert && nativeAlert.fatal);
 
@@ -1415,6 +1379,7 @@ export const AssistantMiniBrowser = forwardRef<
   return (
     <section
       aria-label="Trình duyệt web và tìm kiếm đa sàn"
+      data-no-tab-swipe="true"
       onTouchStart={(e) => {
         swipeStartYRef.current = e.touches[0]?.clientY ?? null;
       }}
@@ -2190,18 +2155,7 @@ export const AssistantMiniBrowser = forwardRef<
         ) : activeTab.pageUrl ? (
           /* Embedded Webpage View (Native Android WebView slot OR Web preview iframe / honest fallback) */
           <div className="flex flex-col h-full">
-            {isGoogleOAuthUrl(activeTab.pageUrl) ? (
-              <div className="flex-1 p-5 flex flex-col items-center justify-center text-center gap-3 min-h-[280px]">
-                <div className="w-12 h-12 rounded-2xl bg-gradient-to-br from-sky-500/25 to-violet-500/25 border border-white/60 flex items-center justify-center">
-                  <Lock className="w-6 h-6 text-sky-700 dark:text-sky-300" />
-                </div>
-                <p className="text-sm font-extrabold">Đăng nhập Google cần trình duyệt bên ngoài</p>
-                <p className="text-xs app-text-muted">Để bảo vệ OAuth, trang accounts.google.com không chạy trong WebView nhúng.</p>
-                <button type="button" onClick={() => void nativeOpenExternalUrl(activeTab.pageUrl!)} className="btn-glass-3d px-4 py-2 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer">
-                  <ExternalLink className="w-3.5 h-3.5" /> Mở bằng Chrome / trình duyệt
-                </button>
-              </div>
-            ) : useNativeWv ? (
+            {useNativeWv ? (
               <div
                 ref={viewportRef}
                 className="flex-1 h-full w-full bg-white flex items-center justify-center"

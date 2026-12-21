@@ -15,8 +15,6 @@ import {
   Mic,
   Plus,
   Printer,
-  Search,
-  ShieldCheck,
   RefreshCw,
   RotateCcw,
   Save,
@@ -109,7 +107,6 @@ import {
   nativeGetCurrentGps,
   nativeGetDefaultAssistantStatus,
   nativeGetFirebaseAuthDiagnostics,
-  nativeGetNotificationIntakeDiagnostics,
   nativeGetNativeTtsVoices,
   nativeOpenAppSettings,
   nativeOpenBatteryOptimizationSettings,
@@ -119,17 +116,14 @@ import {
   nativeOpenLocationSettings,
   nativePrintOverWifi,
   nativeRequestDefaultAssistantRole,
-  nativeSaveBinaryFileToDevice,
   nativeScanWifiPrinters,
   nativeSetNativeTtsVoiceConfig,
   nativeSetPocketDetectionConfig,
   nativeTestWifiPrinter,
 } from '../utils/capacitorBridge';
 import { osmGeocodeAddress, osmReverseGeocode } from '../utils/osmRouting';
-import { registerBackModalHandler } from '../utils/backNavigation';
 import { compressImageFileToDataUrl, formatVND, normalizeVietnameseAddress, normalizeVietnamesePersonName } from '../utils/format';
 import { HabitKey } from '../utils/habitEngine';
-import { withActionTimeout } from '../utils/asyncActionGuard';
 import {
   dispatchActionTtsEvent,
   downloadAndPlayVoicePersona,
@@ -140,10 +134,8 @@ import {
   speakVietnamese,
   verifyDownloadedVoicePersonas,
   VOICE_PERSONAS,
-  isFunnyOfflineVoicePersona,
 } from '../utils/tts';
 import { ApiKeyCard } from './ApiKeyCard';
-import { WeatherCalendarWidgetPicker } from './WeatherCalendarWidgetPicker';
 import { FilePrintModal } from './FilePrintModal';
 import { GoogleDriveSyncPanel } from './GoogleDriveSyncPanel';
 import { Icon3D } from './Icon3D';
@@ -159,16 +151,6 @@ interface AiProviderStatusItem {
   configured: boolean;
   model: string;
 }
-
-const THEME_OPTIONS: Array<{ id: ThemeId; name: string; desc: string; preview: string }> = [
-  { id: 'white', name: 'Trắng pha lê', desc: 'Sáng, thoáng và rõ nét', preview: 'bg-gradient-to-br from-white to-slate-200' },
-  { id: 'cobalt', name: 'Cobalt đêm', desc: 'Xanh tím đậm, tương phản cao', preview: 'bg-gradient-to-br from-indigo-950 to-blue-950' },
-  { id: 'sky', name: 'Bầu trời', desc: 'Xanh tím dịu nhẹ', preview: 'bg-gradient-to-br from-violet-200 to-sky-200' },
-  { id: 'liquid', name: 'Liquid Glass', desc: 'Kính lỏng mặc định', preview: 'bg-gradient-to-br from-cyan-200/80 via-white to-violet-300' },
-  { id: 'frosted', name: 'Kính mờ', desc: 'Kính mờ nền tối', preview: 'bg-gradient-to-br from-slate-800 to-indigo-950' },
-  { id: 'metallic-cobalt', name: 'Metallic Cobalt', desc: 'Kim loại xanh neon', preview: 'bg-gradient-to-br from-blue-950 via-blue-700 to-cyan-400' },
-  { id: 'slate-glass', name: 'Slate Glass', desc: 'Kính xanh xám dịu mắt', preview: 'bg-gradient-to-br from-slate-400 to-slate-600' },
-];
 
 interface TabSettingsProps {
   settings: AppSettings;
@@ -204,45 +186,6 @@ interface TabSettingsProps {
   onRefreshAdaptiveVoiceDiagnostics?: () => Promise<AdaptiveVoiceDiagnosticsSnapshot | null>;
 }
 
-type JsonWorkerRequest = { id: number; action?: 'stringify' | 'parse'; payload?: unknown; text?: string };
-type JsonWorkerResult = { id: number; ok: boolean; json?: string; payload?: unknown; error?: string };
-
-const runJsonWorkerRequest = <T,>(request: JsonWorkerRequest, timeoutMs = 12_000, onCancelReady?: (cancel: () => void) => void): Promise<T> => {
-  let worker: Worker | null = null;
-  let timer: number | null = null;
-  let settled = false;
-  let cancelCurrent: (() => void) | null = null;
-  const promise = new Promise<T>((resolve, reject) => {
-    try {
-      worker = new Worker(new URL('../workers/jsonBackupExport.worker.ts', import.meta.url), { type: 'module' });
-      const localWorker = worker;
-      const finish = (callback: () => void) => {
-        if (settled) return;
-        settled = true;
-        if (timer !== null) window.clearTimeout(timer);
-        try { localWorker.terminate(); } catch { /* already closed */ }
-        callback();
-      };
-      cancelCurrent = () => finish(() => reject(new Error('JSON_WORKER_CANCELLED')));
-      onCancelReady?.(() => cancelCurrent?.());
-      timer = window.setTimeout(() => finish(() => reject(new Error('Xử lý JSON quá thời gian 12 giây.'))), timeoutMs);
-      localWorker.onmessage = (event: MessageEvent<JsonWorkerResult>) => {
-        const result = event.data;
-        if (!result || result.id !== request.id) return;
-        if (!result.ok) finish(() => reject(new Error(result.error || 'Không xử lý được dữ liệu JSON.')));
-        else finish(() => resolve(result as T));
-      };
-      localWorker.onerror = (event) => finish(() => reject(new Error(event.message || 'Worker xử lý JSON gặp lỗi.')));
-      localWorker.postMessage(request);
-    } catch (error) {
-      if (timer !== null) window.clearTimeout(timer);
-      try { worker?.terminate(); } catch { /* ignore */ }
-      reject(error);
-    }
-  });
-  return promise.finally(() => { cancelCurrent = null; });
-};
-
 export const TabSettings: React.FC<TabSettingsProps> = ({
   settings,
   orders,
@@ -271,154 +214,8 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
   onRefreshAdaptiveVoiceDiagnostics,
 }) => {
   const [aiHealth, setAiHealth] = useState<LiveAiStatusSnapshot>(() => getLastLiveAiStatus());
-  type SettingsSectionId = 'account' | 'ai' | 'assistant' | 'voice' | 'system';
-  const settingsSections: Array<{ id: SettingsSectionId; label: string; hint: string }> = [
-    { id: 'account', label: 'Tài khoản & Cửa hàng', hint: 'Cửa hàng, Google, Gmail, Drive, Firebase' },
-    { id: 'ai', label: 'AI & API Key', hint: '7 khe AI, fallback, API dịch vụ, model' },
-    { id: 'assistant', label: 'Trợ lý & Khóa', hint: 'OK trợ lý, wakeword, màn hình khóa, cảm biến, Vosk' },
-    { id: 'voice', label: 'Giọng đọc', hint: 'Âm lượng độc lập, TTS, giọng, tốc độ, thông báo' },
-    { id: 'system', label: 'Hệ thống & In', hint: 'Pin, đồng bộ, in ấn, giao diện, APK, nhật ký, chẩn đoán' },
-  ];
-  const [activeSettingsSection, setActiveSettingsSection] = useState<SettingsSectionId>(() => {
-    try { return (localStorage.getItem('vl_settings_active_section') as SettingsSectionId) || 'account'; }
-    catch { return 'account'; }
-  });
-  const [settingsSearch, setSettingsSearch] = useState('');
-  const [diagnosticsBusy, setDiagnosticsBusy] = useState(false);
-  const [notificationIntakeDiag, setNotificationIntakeDiag] = useState<Awaited<ReturnType<typeof nativeGetNotificationIntakeDiagnostics>>>(null);
-  const [notificationIntakeBusy, setNotificationIntakeBusy] = useState(false);
-  const [notificationIntakeCopyStatus, setNotificationIntakeCopyStatus] = useState('');
-  const [diagnosticsSnapshot, setDiagnosticsSnapshot] = useState<Record<string, { ok: boolean | null; detail: string }>>({});
-  const [temporaryCacheBytes, setTemporaryCacheBytes] = useState(0);
-  const normalizeSettingsSearchText = (value: string) => value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').toLowerCase().replace(/\s+/g, ' ').trim();
-  const jumpToSettingsSection = (section: SettingsSectionId, targetId?: string) => {
-    setActiveSettingsSection(section);
-    try { localStorage.setItem('vl_settings_active_section', section); } catch { /* storage may be unavailable */ }
-    window.setTimeout(() => {
-      document.getElementById(targetId || ({ account: 'shop-address-section', ai: 'ai-api-section', assistant: 'assistant-controls-section', voice: 'voice-settings-section', system: 'print-settings-section' } as Record<SettingsSectionId, string>)[section])?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    }, 40);
-  };
-  const refreshNotificationIntakeDiagnostics = async () => {
-    if (!isNativeAndroid()) {
-      setNotificationIntakeDiag(null);
-      return;
-    }
-    setNotificationIntakeBusy(true);
-    try {
-      const snapshot = await withActionTimeout(nativeGetNotificationIntakeDiagnostics(), 8_000, 'Đọc chẩn đoán thông báo');
-      setNotificationIntakeDiag(snapshot);
-    } catch (error) {
-      setNotificationIntakeDiag(null);
-      setNotificationIntakeCopyStatus(error instanceof Error ? error.message : 'Không đọc được chẩn đoán thông báo.');
-    } finally {
-      setNotificationIntakeBusy(false);
-    }
-  };
-
-  const scanSettingsDiagnostics = async () => {
-    setDiagnosticsBusy(true);
-    try {
-      const bridge = getBridge();
-      const next: Record<string, { ok: boolean | null; detail: string }> = {};
-      if (bridge) {
-        const [overlay, notification, microphone, battery, audio, bg] = await withActionTimeout(Promise.allSettled([
-          bridge.isOverlayPermissionGranted(),
-          bridge.isNotificationAccessEnabled(),
-          bridge.isMicrophoneGranted(),
-          bridge.isBatteryOptimizationIgnored(),
-          bridge.getAudioCoordinatorState(),
-          bridge.getBackgroundAssistantStatus(),
-        ]), 8_000, 'Quét chẩn đoán hệ thống');
-        next.overlay = overlay.status === 'fulfilled' ? { ok: overlay.value.granted, detail: overlay.value.granted ? 'Đã cấp quyền hiển thị trên ứng dụng khác.' : 'Chưa cấp quyền hiển thị trên ứng dụng khác.' } : { ok: null, detail: 'Không đọc được trạng thái quyền overlay.' };
-        const listenerConnected = bg.status === 'fulfilled' ? bg.value.notificationListenerConnected : null;
-        next.notifications = notification.status === 'fulfilled'
-          ? { ok: !notification.value.enabled ? false : listenerConnected === true ? true : listenerConnected === false ? false : null,
-              detail: !notification.value.enabled ? 'Notification Listener chưa được cấp quyền.' : listenerConnected === true ? 'Đã cấp quyền; Notification Listener đang kết nối.' : listenerConnected === false ? 'Đã cấp quyền nhưng dịch vụ Notification Listener chưa kết nối/đang chạy.' : 'Đã cấp quyền nhưng chưa đọc được trạng thái dịch vụ đang chạy.' }
-          : { ok: null, detail: 'Không đọc được quyền truy cập thông báo.' };
-        next.microphone = microphone.status === 'fulfilled' ? { ok: microphone.value.granted, detail: microphone.value.granted ? 'Đã cấp quyền microphone.' : 'Chưa cấp quyền microphone.' } : { ok: null, detail: 'Không đọc được quyền microphone.' };
-        next.battery = battery.status === 'fulfilled' ? { ok: battery.value.ignored, detail: battery.value.ignored ? 'Ứng dụng được miễn tối ưu pin.' : 'ROM có thể giới hạn chạy nền; cần kiểm tra cài đặt pin.' } : { ok: null, detail: 'Không đọc được trạng thái tối ưu pin.' };
-        next.tts = audio.status === 'fulfilled' ? { ok: Boolean(audio.value.ttsReady), detail: audio.value.ttsReady ? 'Engine TTS báo sẵn sàng.' : `TTS chưa xác nhận sẵn sàng${audio.value.lastTtsError ? `: ${audio.value.lastTtsError}` : '.'}` } : { ok: null, detail: 'Không đọc được trạng thái AudioCoordinator/TTS.' };
-        next.background = bg.status === 'fulfilled' ? { ok: Boolean(bg.value.serviceRunning), detail: bg.value.serviceRunning ? 'Dịch vụ trợ lý nền đang hoạt động.' : 'Dịch vụ trợ lý nền hiện không hoạt động.' } : { ok: null, detail: 'Không đọc được trạng thái dịch vụ nền.' };
-      } else {
-        ['overlay','notifications','microphone','battery','tts','background'].forEach((key) => { next[key] = { ok: null, detail: 'Chẩn đoán quyền Android chỉ khả dụng trên APK.' }; });
-      }
-      next.pocket = { ok: true, detail: `Cảm biến bỏ túi: ${settings.pocketDetectionEnabled ? 'Bật' : 'Tắt'} · Lắc 2 cái: ${settings.shakeAndPowerFallbackEnabled !== false ? 'Bật' : 'Tắt'}.` };
-      let bytes = 0;
-      try {
-        if ('caches' in window) {
-          const names = await window.caches.keys();
-          for (const name of names) {
-            const cache = await window.caches.open(name);
-            const requests = await cache.keys();
-            for (const request of requests) {
-              const response = await cache.match(request);
-              if (response) {
-                const length = Number(response.headers.get('content-length') || 0);
-                bytes += length || (await response.clone().blob()).size;
-              }
-            }
-          }
-        }
-      } catch { /* CacheStorage may be unavailable on some WebViews */ }
-      setTemporaryCacheBytes(bytes);
-      next.cache = { ok: true, detail: `CacheStorage tạm của WebView: ${(bytes / 1024).toFixed(1)} KB. Không tính localStorage, dữ liệu nghiệp vụ hoặc cache hệ điều hành.` };
-      setDiagnosticsSnapshot(next);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Không thể hoàn tất kiểm tra chẩn đoán.';
-      setDiagnosticsSnapshot({ scan: { ok: false, detail: message } });
-    } finally { setDiagnosticsBusy(false); }
-  };
-  const clearTemporaryWebCache = async () => {
-    try {
-      if ('caches' in window) {
-        const names = await window.caches.keys();
-        await Promise.all(names.map((name) => window.caches.delete(name)));
-      }
-      setTemporaryCacheBytes(0);
-      setDiagnosticsSnapshot((old) => ({ ...old, cache: { ok: true, detail: 'Đã xóa CacheStorage tạm của WebView. localStorage, cấu hình, khách hàng, đơn hàng và kho hàng được giữ nguyên.' } }));
-    } catch {
-      setDiagnosticsSnapshot((old) => ({ ...old, cache: { ok: false, detail: 'Không dọn được CacheStorage; dữ liệu ứng dụng vẫn được giữ nguyên.' } }));
-    }
-  };
-
-  useEffect(() => { void scanSettingsDiagnostics(); }, []);
-  useEffect(() => {
-    const anchors: Array<{ id: string; section: SettingsSectionId }> = [
-      { id: 'shop-address-section', section: 'account' },
-      { id: 'google-drive-settings-section', section: 'account' },
-      { id: 'google-account-settings-section', section: 'account' },
-      { id: 'ai-api-section', section: 'ai' },
-      { id: 'assistant-controls-section', section: 'assistant' },
-      { id: 'voice-settings-section', section: 'voice' },
-      { id: 'cloud-system-settings-section', section: 'system' },
-      { id: 'print-settings-section', section: 'system' },
-      { id: 'settings-diagnostics-section', section: 'system' },
-      { id: 'system-appearance-settings-section', section: 'system' },
-    ];
-    const updateActive = () => {
-      const visible = anchors.map((anchor) => ({ ...anchor, top: document.getElementById(anchor.id)?.getBoundingClientRect().top ?? Number.POSITIVE_INFINITY }))
-        .filter((item) => item.top < 220)
-        .sort((a, b) => b.top - a.top)[0];
-      if (visible) setActiveSettingsSection(visible.section);
-    };
-    window.addEventListener('scroll', updateActive, { passive: true });
-    updateActive();
-    return () => window.removeEventListener('scroll', updateActive);
-  }, []);
-
   const [exportingZip, setExportingZip] = useState(false);
   const [exportingStarterZip, setExportingStarterZip] = useState(false);
-  const [exportingJson, setExportingJson] = useState(false);
-  const [importingJson, setImportingJson] = useState(false);
-  const [savingLocalSnapshot, setSavingLocalSnapshot] = useState(false);
-  const importReaderRef = useRef<FileReader | null>(null);
-  const exportReaderRef = useRef<FileReader | null>(null);
-  const importWorkerCancelRef = useRef<(() => void) | null>(null);
-  const importRunRef = useRef(0);
-  const exportWorkerRef = useRef<Worker | null>(null);
-  const exportCancelRef = useRef<(() => void) | null>(null);
-  const exportRunRef = useRef(0);
-  const exportCancelledRef = useRef(false);
   const [showStructureViewer, setShowStructureViewer] = useState(false);
   const [activeStructureFile, setActiveStructureFile] = useState<string>('capacitor.config.ts');
   const [copiedStructureFile, setCopiedStructureFile] = useState(false);
@@ -462,7 +259,6 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
   >([]);
   const [activeNativeEngine, setActiveNativeEngine] = useState<string>('');
   const [loadingTtsCatalog, setLoadingTtsCatalog] = useState<boolean>(false);
-  const [offlineVoiceNote, setOfflineVoiceNote] = useState<string>('');
   const [defaultAssistantStatus, setDefaultAssistantStatus] = useState<DefaultAssistantStatus | null>(null);
   const [defaultAssistantNote, setDefaultAssistantNote] = useState<string>('');
   const [checkingDefaultAssist, setCheckingDefaultAssist] = useState(false);
@@ -471,29 +267,11 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
     setLoadingTtsCatalog(true);
     try {
       if (isNativeAndroid()) {
-        const snap = await withActionTimeout(() => nativeGetNativeTtsVoices(), 8_000, 'Đọc danh sách giọng TTS');
+        const snap = await nativeGetNativeTtsVoices();
         if (snap) {
-          const availableVoices = Array.isArray(snap.voices) ? snap.voices : [];
           setTtsEngines(Array.isArray(snap.engines) ? snap.engines : []);
-          setTtsVoices(availableVoices);
+          setTtsVoices(Array.isArray(snap.voices) ? snap.voices : []);
           setActiveNativeEngine(snap.currentEngine || '');
-          if (isFunnyOfflineVoicePersona(settings.voicePersona)) {
-            const offlineVietnamese = availableVoices.filter((v) => v.isVietnamese && !v.networkRequired);
-            if (!offlineVietnamese.length) {
-              setOfflineVoiceNote('Máy chưa có gói giọng Việt offline. Đang dùng giọng vi-VN mặc định của hệ thống; vào Cài đặt Android → Ngôn ngữ & nhập liệu → Chuyển văn bản thành giọng nói để tải dữ liệu tiếng Việt.');
-            } else {
-              const femaleHints = ['female', 'fem', 'woman', 'girl', 'mai', 'linh', 'lan', 'hoa', 'thuy', 'thúy', 'yen', 'yến', 'ngoc', 'ngọc', 'my', 'mỹ', 'nu'];
-              const femaleOffline = offlineVietnamese.find((v) => femaleHints.some((hint) => v.name.toLowerCase().includes(hint)));
-              const selectedOffline = femaleOffline || offlineVietnamese[0];
-              if (!settings.nativeTtsVoiceName) {
-                onUpdateSettings({ nativeTtsVoiceName: selectedOffline.name });
-                void nativeSetNativeTtsVoiceConfig({ nativeVoiceName: selectedOffline.name });
-              }
-              setOfflineVoiceNote(femaleOffline
-                ? `Đã chọn giọng tiếng Việt offline: ${selectedOffline.name}.`
-                : `Đã chọn giọng tiếng Việt offline: ${selectedOffline.name}. Android không cung cấp thông tin giới tính rõ ràng cho voice này; nếu nghe chưa đúng giọng nữ, hãy chọn voice nữ khác trong danh sách.`);
-            }
-          }
           return;
         }
       }
@@ -516,8 +294,6 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
           }));
         setTtsVoices(mapped);
       }
-    } catch (error) {
-      setOfflineVoiceNote(error instanceof Error ? error.message : 'Không đọc được danh sách giọng TTS.');
     } finally {
       setLoadingTtsCatalog(false);
     }
@@ -549,7 +325,6 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
   );
   const [firebaseSnippetText, setFirebaseSnippetText] = useState('');
   const [firebaseConfigMsg, setFirebaseConfigMsg] = useState<{ ok: boolean; text: string } | null>(null);
-  const [firebaseConfigBusy, setFirebaseConfigBusy] = useState<'save' | 'clear' | null>(null);
   const [nativeFirebaseDiag, setNativeFirebaseDiag] = useState<{
     applicationId: string;
     pluginClassPresent: boolean;
@@ -569,7 +344,6 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
     () => settings.defaultWifiPrinter?.name || getSavedWifiPrinter()?.name || 'Máy in Wi-Fi / LAN'
   );
   const [wifiScanning, setWifiScanning] = useState(false);
-  const [wifiActionBusy, setWifiActionBusy] = useState<'test' | 'print' | null>(null);
   const [wifiFoundList, setWifiFoundList] = useState<Array<{ name: string; ip: string; port: number }>>([]);
   const [wifiStatusMsg, setWifiStatusMsg] = useState('');
   const [filePrintOpen, setFilePrintOpen] = useState(false);
@@ -642,8 +416,6 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
           : `Đã lấy GPS (${lat.toFixed(5)}, ${lon.toFixed(5)}) và lưu địa chỉ cửa hàng.`
       );
       onSpeakText('Đã lấy vị trí hiện tại làm địa chỉ cửa hàng');
-    } catch (error) {
-      setShopStatusMsg(error instanceof Error ? error.message : 'Không thể lấy hoặc lưu vị trí GPS.');
     } finally {
       setShopDetectingGps(false);
     }
@@ -703,8 +475,6 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
           : 'Đã lưu Địa chỉ cửa hàng vào máy (Preferences).'
       );
       onSpeakText('Đã lưu địa chỉ cửa hàng');
-    } catch (error) {
-      setShopStatusMsg(error instanceof Error ? error.message : 'Không thể lưu địa chỉ cửa hàng.');
     } finally {
       setShopSaving(false);
     }
@@ -714,12 +484,10 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
     if (!isNativeAndroid()) return;
     setCheckingDefaultAssist(true);
     try {
-      const status = await withActionTimeout(() => nativeGetDefaultAssistantStatus(), 8_000, 'Đọc Trợ lý mặc định');
+      const status = await nativeGetDefaultAssistantStatus();
       if (status) {
         setDefaultAssistantStatus(status);
       }
-    } catch (error) {
-      setDefaultAssistantNote(error instanceof Error ? error.message : 'Không đọc được trạng thái Trợ lý mặc định.');
     } finally {
       setCheckingDefaultAssist(false);
     }
@@ -745,11 +513,9 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
       onUpdateSettings({ downloadedVoices: verified });
     });
     void refreshDefaultAssistantStatus();
-    void refreshNotificationIntakeDiagnostics();
     const onFocusOrVisible = () => {
       if (!document.hidden) {
         void refreshDefaultAssistantStatus();
-        void refreshNotificationIntakeDiagnostics();
       }
     };
     const unsubErr = subscribeErrorHistory(setErrorHistory);
@@ -817,17 +583,10 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
     if (refreshingVoiceDiag) return;
     setRefreshingVoiceDiag(true);
     try {
-      const next = await withActionTimeout(
-        () => onRefreshAdaptiveVoiceDiagnostics
-          ? onRefreshAdaptiveVoiceDiagnostics()
-          : nativeGetAdaptiveVoiceDiagnostics(),
-        12_000,
-        'Làm mới chẩn đoán micro'
-      );
+      const next = onRefreshAdaptiveVoiceDiagnostics
+        ? await onRefreshAdaptiveVoiceDiagnostics()
+        : await nativeGetAdaptiveVoiceDiagnostics();
       if (next) setLocalVoiceDiag(next);
-      else setVoiceDiagCopyStatus('Không nhận được dữ liệu chẩn đoán giọng nói.');
-    } catch (error) {
-      setVoiceDiagCopyStatus(error instanceof Error ? error.message : 'Không làm mới được chẩn đoán giọng nói.');
     } finally {
       setRefreshingVoiceDiag(false);
     }
@@ -879,10 +638,8 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
     setTestingOfflineKws(true);
     setOfflineKwsTestResult(null);
     try {
-      const result = await withActionTimeout(nativeTestOfflineKws(), 12_000, 'Kiểm tra Offline KWS');
+      const result = await nativeTestOfflineKws();
       setOfflineKwsTestResult(result);
-    } catch (error) {
-      setOfflineVoiceNote(error instanceof Error ? error.message : 'Không chạy được kiểm tra Offline KWS.');
     } finally {
       setTestingOfflineKws(false);
     }
@@ -901,8 +658,6 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
           wakeWordEnabled: nextVal,
         });
       }
-    } catch (error) {
-      setDefaultAssistantNote(error instanceof Error ? error.message : 'Không thay đổi được trạng thái trợ lý nền.');
     } finally {
       setTogglingBgAssistant(false);
     }
@@ -912,65 +667,64 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
 
   const handleRequestDefaultAssistant = async () => {
     if (!isNativeAndroid()) {
-      setDefaultAssistantNote('Tính năng đặt Trợ lý kỹ thuật số mặc định chỉ hoạt động trên bản cài đặt APK Android.');
+      setDefaultAssistantNote(
+        'Tính năng đặt Trợ lý kỹ thuật số mặc định chỉ hoạt động trên bản cài đặt APK Android.'
+      );
       return;
     }
-    try {
-      const res = await withActionTimeout(nativeRequestDefaultAssistantRole(), 12_000, 'Đặt Trợ lý mặc định');
-      await refreshDefaultAssistantStatus();
-      if (res?.isDefault) {
-        setDefaultAssistantNote('Đã đặt VĨ LƯƠNG Ai BUSINESS làm Trợ lý kỹ thuật số mặc định của Android.');
-        onSpeakText('Đã đặt Vĩ Lương làm trợ lý mặc định Android.');
-      } else if (res?.cancelled || res?.usedSettingsScreen) {
-        const openedSettings = await nativeOpenDefaultAssistantSettings();
-        setDefaultAssistantNote(openedSettings?.opened
+    const res = await nativeRequestDefaultAssistantRole();
+    await refreshDefaultAssistantStatus();
+    if (res?.isDefault) {
+      setDefaultAssistantNote(
+        'Đã đặt VĨ LƯƠNG Ai BUSINESS làm Trợ lý kỹ thuật số mặc định của Android.'
+      );
+      onSpeakText('Đã đặt Vĩ Lương làm trợ lý mặc định Android.');
+    } else if (res?.cancelled || res?.usedSettingsScreen) {
+      const openedSettings = await nativeOpenDefaultAssistantSettings();
+      setDefaultAssistantNote(
+        openedSettings?.opened
           ? 'Đã mở màn hình Trợ lý mặc định trên máy. Anh chọn "Trợ lý Vĩ Lương AI" rồi quay lại nhé.'
-          : 'Anh vào Cài đặt Android -> Ứng dụng -> Ứng dụng mặc định -> Ứng dụng hỗ trợ kỹ thuật số và chọn Vĩ Lương.');
-      }
-    } catch (error) {
-      setDefaultAssistantNote(error instanceof Error ? error.message : 'Không thể đặt Trợ lý mặc định.');
+          : 'Anh vào Cài đặt Android -> Ứng dụng -> Ứng dụng mặc định -> Ứng dụng hỗ trợ kỹ thuật số và chọn Vĩ Lương.'
+      );
     }
   };
 
   const handleOpenDefaultAssistantSystemSettings = async () => {
     if (!isNativeAndroid()) {
-      setDefaultAssistantNote('Mở Cài đặt hệ thống -> Ứng dụng mặc định -> Ứng dụng trợ lý kỹ thuật số trên máy Android.');
+      setDefaultAssistantNote(
+        'Mở Cài đặt hệ thống -> Ứng dụng mặc định -> Ứng dụng trợ lý kỹ thuật số trên máy Android.'
+      );
       return;
     }
-    try {
-      const res = await withActionTimeout(nativeOpenDefaultAssistantSettings(), 8_000, 'Mở Cài đặt Trợ lý');
-      await refreshDefaultAssistantStatus();
-      setDefaultAssistantNote(res?.opened
+    const res = await nativeOpenDefaultAssistantSettings();
+    await refreshDefaultAssistantStatus();
+    setDefaultAssistantNote(
+      res?.opened
         ? 'Đã mở Cài đặt Ứng dụng trợ lý mặc định trên Android.'
-        : 'Không mở được tự động, anh vào Cài đặt -> Ứng dụng -> Ứng dụng mặc định nhé.');
-    } catch (error) {
-      setDefaultAssistantNote(error instanceof Error ? error.message : 'Không mở được Cài đặt Trợ lý.');
-    }
+        : 'Không mở được tự động, anh vào Cài đặt -> Ứng dụng -> Ứng dụng mặc định nhé.'
+    );
   };
 
   const handleOpenHonorBackground = async () => {
     if (!isNativeAndroid()) {
-      setDefaultAssistantNote('Trên HONOR MagicOS: vào Quản lý thiết bị / Pin -> Khởi chạy ứng dụng -> Tắt Tự động quản lý cho VĨ LƯƠNG và bật cả 3 mục (Tự khởi chạy, Khởi chạy phụ, Chạy ngầm).');
+      setDefaultAssistantNote(
+        'Trên HONOR MagicOS: vào Quản lý thiết bị / Pin -> Khởi chạy ứng dụng -> Tắt Tự động quản lý cho VĨ LƯƠNG và bật cả 3 mục (Tự khởi chạy, Khởi chạy phụ, Chạy ngầm).'
+      );
       return;
     }
-    try {
-      const res = await withActionTimeout(nativeOpenHonorBackgroundSettings(), 8_000, 'Mở cài đặt chạy nền');
-      setDefaultAssistantNote(res?.opened
+    const res = await nativeOpenHonorBackgroundSettings();
+    setDefaultAssistantNote(
+      res?.opened
         ? 'Đã mở Cài đặt chạy ngầm / Quản lý pin. Hãy bật cho phép VĨ LƯƠNG tự khởi chạy và chạy trong nền.'
-        : 'Hãy tắt tiết kiệm pin và cho phép chạy ngầm trong Cài đặt ứng dụng của máy.');
-    } catch (error) {
-      setDefaultAssistantNote(error instanceof Error ? error.message : 'Không mở được cài đặt chạy nền.');
-    }
+        : 'Hãy tắt tiết kiệm pin và cho phép chạy ngầm trong Cài đặt ứng dụng của máy.'
+    );
   };
 
   const checkAiHealth = async (speakResult = true) => {
-    let res: Awaited<ReturnType<typeof probeOnlineAiConnectivity>>;
-    try {
-      res = await withActionTimeout(probeOnlineAiConnectivity({ forceLiveTest: true, resetCooldown: true }), 12_000, 'Kiểm tra kết nối AI');
-    } catch (error) {
-      setDefaultAssistantNote(error instanceof Error ? error.message : 'Không kiểm tra được kết nối AI.');
-      return;
-    }
+    const res = await probeOnlineAiConnectivity({
+      forceLiveTest: true,
+      resetCooldown: true,
+    });
     if (speakResult) {
       onSpeakText(
         res.ok
@@ -1004,7 +758,7 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
     if (projectStructure || loadingStructure) return;
     setLoadingStructure(true);
     try {
-      const res = await withActionTimeout(fetch('/api/project-structure'), 8_500, 'Tải cấu trúc dự án');
+      const res = await fetch('/api/project-structure');
       const data = (await res.json()) as {
         ok?: boolean;
         tree?: string[];
@@ -1137,16 +891,12 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
       ...prev,
       [slot.id]: { testing: true, message: 'Đang kiểm tra kết nối...' },
     }));
-    try {
-      const res = await withActionTimeout(testApiKeySlot(target), 12_000, 'Kiểm tra API key');
-      setKeyManagerConfig(res.config);
-      setSlotNotice((prev) => ({ ...prev, [slot.id]: { testing: false, ok: res.ok, message: res.message } }));
-    } catch (error) {
-      setSlotNotice((prev) => ({
-        ...prev,
-        [slot.id]: { testing: false, ok: false, message: error instanceof Error ? error.message : 'Không kiểm tra được API key.' },
-      }));
-    }
+    const res = await testApiKeySlot(target);
+    setKeyManagerConfig(res.config);
+    setSlotNotice((prev) => ({
+      ...prev,
+      [slot.id]: { testing: false, ok: res.ok, message: res.message },
+    }));
   };
 
   useEffect(() => {
@@ -1233,346 +983,89 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
     });
   };
 
-  const handleFirebaseSync = async () => {
-    if (savingLocalSnapshot) return;
-    setSavingLocalSnapshot(true);
-    setSyncMessage('Đang tạo snapshot dữ liệu nội bộ...');
-    try {
-      const snapshot = {
-        projectId: settings.firebaseProjectId,
-        googleEmail: settings.googleEmail,
-        syncedAt: new Date().toISOString(),
-        orders,
-        customers,
-        inventory,
-        settings,
-      };
-      const result = await runJsonWorkerRequest<JsonWorkerResult>({
-        id: Date.now(), action: 'stringify', payload: snapshot,
-      }, 12_000);
-      if (!result.json) throw new Error('Worker không trả về nội dung snapshot.');
-      localStorage.setItem('vl_firebase_cloud_snapshot', result.json);
-      onUpdateSettings({ lastSyncedAt: snapshot.syncedAt });
-      setSyncMessage(`Đã lưu bản snapshot nội bộ: ${orders.length} đơn, ${customers.length} khách, ${inventory.length} máy. Đây là bản lưu trên máy, không phải xác nhận Firebase server.`);
-      dispatchActionTtsEvent('save', { entity: 'bản snapshot nội bộ', message: 'Đã lưu bản dữ liệu nội bộ' });
-    } catch (error) {
-      setSyncMessage(error instanceof Error ? `Không lưu được snapshot: ${error.message}` : 'Không lưu được snapshot dữ liệu.');
-    } finally {
-      setSavingLocalSnapshot(false);
-    }
-  };
-
-  const handleFirebaseRestore = async () => {
-    if (importingJson) return;
-    let raw = '';
-    try {
-      raw = localStorage.getItem('vl_firebase_cloud_snapshot') || '';
-    } catch (error) {
-      setSyncMessage(error instanceof Error ? `Không đọc được snapshot nội bộ: ${error.message}` : 'Không đọc được snapshot nội bộ.');
-      return;
-    }
-    if (!raw) {
-      setSyncMessage('Chưa có bản snapshot nội bộ nào được lưu.');
-      return;
-    }
-    const runId = ++importRunRef.current;
-    setImportingJson(true);
-    setSyncMessage('Đang kiểm tra snapshot nội bộ...');
-    try {
-      const result = await runJsonWorkerRequest<JsonWorkerResult>({
-        id: runId, action: 'parse', text: raw,
-      }, 12_000, (cancel) => { importWorkerCancelRef.current = cancel; });
-      if (runId !== importRunRef.current) throw new Error('JSON_WORKER_CANCELLED');
-      if (!Object.prototype.hasOwnProperty.call(result, 'payload')) throw new Error('Snapshot không chứa dữ liệu hợp lệ.');
-      const parsed = result.payload as LocalDatabaseSnapshot & { syncedAt?: string };
-      onRestoreBackup(parsed);
-      setSyncMessage(`Đã khôi phục dữ liệu từ snapshot nội bộ${parsed.syncedAt ? ` lúc ${new Date(parsed.syncedAt).toLocaleString('vi-VN')}` : ''}.`);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Bản snapshot nội bộ không hợp lệ.';
-      setSyncMessage(message === 'JSON_WORKER_CANCELLED' ? 'Đã hủy khôi phục snapshot.' : `Không khôi phục được snapshot: ${message}`);
-    } finally {
-      importWorkerCancelRef.current = null;
-      if (runId === importRunRef.current) setImportingJson(false);
-    }
-  };
-
-  const handleExportJsonBackup = async () => {
-    if (exportingJson) return;
-    const runId = ++exportRunRef.current;
-    exportCancelledRef.current = false;
-    setExportingJson(true);
-    setSyncMessage('Đang chuẩn bị file sao lưu JSON...');
-    const deadline = Date.now() + 12_000;
-    const ensureActive = () => {
-      if (exportCancelledRef.current || runId !== exportRunRef.current) {
-        throw new Error('EXPORT_CANCELLED');
-      }
-      const remaining = deadline - Date.now();
-      if (remaining <= 0) throw new Error('EXPORT_TIMEOUT');
-      return remaining;
+  const handleFirebaseSync = () => {
+    const snapshot = {
+      projectId: settings.firebaseProjectId,
+      googleEmail: settings.googleEmail,
+      syncedAt: new Date().toISOString(),
+      orders,
+      customers,
+      inventory,
+      settings,
     };
-    const withStageTimeout = <T,>(promise: Promise<T>, stage: string): Promise<T> => {
-      const remaining = ensureActive();
-      return withActionTimeout(promise, remaining, `Xuất JSON · ${stage}`);
-    };
-    const readBlobAsBase64 = (blob: Blob) => new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      exportReaderRef.current = reader;
-      reader.onerror = () => reject(new Error('Không đọc được dữ liệu JSON để lưu vào máy.'));
-      reader.onabort = () => reject(new Error('Đã hủy chuyển đổi file JSON.'));
-      reader.onload = () => {
-        if (exportReaderRef.current === reader) exportReaderRef.current = null;
-        const result = typeof reader.result === 'string' ? reader.result : '';
-        const comma = result.indexOf(',');
-        if (comma < 0) reject(new Error('Dữ liệu JSON Base64 không hợp lệ.'));
-        else resolve(result.slice(comma + 1));
-      };
-      try { reader.readAsDataURL(blob); } catch (error) { reject(error); }
+    localStorage.setItem('vl_firebase_cloud_snapshot', JSON.stringify(snapshot));
+    onUpdateSettings({ lastSyncedAt: snapshot.syncedAt });
+    setSyncMessage(
+      `Đã đồng bộ ${orders.length} đơn, ${customers.length} khách, ${inventory.length} máy lên ${settings.firebaseProjectId}.`
+    );
+    dispatchActionTtsEvent('update', {
+      entity: 'đám mây',
+      message: 'Đã đồng bộ dữ liệu lên đám mây thành công',
     });
-
-    try {
-      const payload = {
-        app: 'VĨ LƯƠNG BUSINESS',
-        version: '1.0.0',
-        exportedAt: new Date().toISOString(),
-        orders,
-        customers,
-        inventory,
-        settings,
-      };
-
-      const json = await withStageTimeout(new Promise<string>((resolve, reject) => {
-        const localWorker = new Worker(new URL('../workers/jsonBackupExport.worker.ts', import.meta.url), { type: 'module' });
-        exportWorkerRef.current = localWorker;
-        exportCancelRef.current = () => {
-          localWorker.terminate();
-          reject(new Error('EXPORT_CANCELLED'));
-        };
-        localWorker.onmessage = (event: MessageEvent<{ id: number; ok: boolean; json?: string; error?: string }>) => {
-          if (event.data?.id !== runId) return;
-          if (event.data.ok && typeof event.data.json === 'string') resolve(event.data.json);
-          else reject(new Error(event.data?.error || 'Không thể tạo file JSON.'));
-        };
-        localWorker.onerror = (event) => reject(new Error(event.message || 'Worker xuất JSON gặp lỗi.'));
-        localWorker.postMessage({ id: runId, payload });
-      }), 'đóng gói dữ liệu');
-      ensureActive();
-
-      const fileName = `vi-luong-backup-${new Date().toISOString().slice(0, 10)}.json`;
-      const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
-      if (isNativeAndroid()) {
-        setSyncMessage('Đang lưu file vào thư mục Download/ViLuongAI...');
-        const base64 = await withStageTimeout(readBlobAsBase64(blob), 'chuẩn bị dữ liệu lưu');
-        ensureActive();
-        const saved = await withStageTimeout(nativeSaveBinaryFileToDevice({
-          fileName,
-          base64,
-          mimeType: 'application/json',
-        }), 'ghi file Android');
-        ensureActive();
-        if (!saved.saved) {
-          if (saved.cancelled) throw new Error('EXPORT_CANCELLED');
-          throw new Error(saved.error || 'Android không lưu được file JSON.');
-        }
-        setSyncMessage(`Đã xuất JSON thành công: ${saved.path || `Download/ViLuongAI/${fileName}`}`);
-      } else {
-        const pickerWindow = window as Window & {
-          showSaveFilePicker?: (options: { suggestedName: string; types: Array<{ description: string; accept: Record<string, string[]> }> }) => Promise<{ createWritable: () => Promise<{ write: (data: Blob) => Promise<void>; close: () => Promise<void>; abort?: () => Promise<void> }> }>;
-        };
-        if (pickerWindow.showSaveFilePicker) {
-          const handle = await withStageTimeout(pickerWindow.showSaveFilePicker({
-            suggestedName: fileName,
-            types: [{ description: 'JSON backup', accept: { 'application/json': ['.json'] } }],
-          }), 'chọn vị trí lưu');
-          const writable = await withStageTimeout(handle.createWritable(), 'mở file đích');
-          try {
-            await withStageTimeout(writable.write(blob), 'ghi file');
-            await withStageTimeout(writable.close(), 'hoàn tất file');
-          } catch (error) {
-            await writable.abort?.().catch(() => {});
-            throw error;
-          }
-        } else {
-          const url = URL.createObjectURL(blob);
-          const anchor = document.createElement('a');
-          try {
-            anchor.href = url;
-            anchor.download = fileName;
-            anchor.style.display = 'none';
-            document.body.appendChild(anchor);
-            anchor.click();
-          } finally {
-            anchor.remove();
-            window.setTimeout(() => URL.revokeObjectURL(url), 15_000);
-          }
-        }
-        setSyncMessage(`Đã tạo file sao lưu ${fileName}.`);
-      }
-      dispatchActionTtsEvent('save', {
-        entity: 'file sao lưu',
-        message: 'Đã xuất file sao lưu JSON thành công',
-      });
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Không thể xuất file JSON.';
-      if (message === 'EXPORT_CANCELLED') {
-        setSyncMessage('Đã hủy xuất file JSON. Ứng dụng vẫn hoạt động bình thường.');
-      } else if (message.startsWith('EXPORT_TIMEOUT')) {
-        setSyncMessage('Xuất JSON quá thời gian 12 giây. Đã giải phóng trạng thái xuất; anh có thể thử lại.');
-      } else {
-        setSyncMessage(`Xuất JSON thất bại: ${message}`);
-      }
-    } finally {
-      const workerToTerminate = exportWorkerRef.current;
-      workerToTerminate?.terminate();
-      if (exportReaderRef.current?.readyState === FileReader.LOADING) {
-        try { exportReaderRef.current.abort(); } catch { /* ignore */ }
-      }
-      exportReaderRef.current = null;
-      if (exportWorkerRef.current === workerToTerminate) exportWorkerRef.current = null;
-      if (runId === exportRunRef.current) {
-        exportCancelRef.current = null;
-        setExportingJson(false);
-      }
-    }
   };
 
-  const cancelJsonExport = () => {
-    if (!exportingJson) return false;
-    exportCancelledRef.current = true;
-    exportRunRef.current += 1;
-    if (exportReaderRef.current?.readyState === FileReader.LOADING) {
-      try { exportReaderRef.current.abort(); } catch { /* reader may have completed */ }
+  const handleFirebaseRestore = () => {
+    const raw = localStorage.getItem('vl_firebase_cloud_snapshot');
+    if (!raw) {
+      setSyncMessage('Chưa có bản đồng bộ Firebase nào được lưu.');
+      return;
     }
-    exportCancelRef.current?.();
-    exportWorkerRef.current?.terminate();
-    exportWorkerRef.current = null;
-    exportCancelRef.current = null;
-    setExportingJson(false);
-    setSyncMessage('Đã hủy xuất JSON. Ứng dụng vẫn hoạt động bình thường.');
-    return true;
+    const parsed = JSON.parse(raw);
+    onRestoreBackup(parsed);
+    setSyncMessage(
+      `Đã khôi phục dữ liệu từ bản đồng bộ lúc ${new Date(parsed.syncedAt).toLocaleString('vi-VN')}.`
+    );
   };
 
-  useEffect(() => {
-    if (!exportingJson) return;
-    return registerBackModalHandler('settings-json-export', cancelJsonExport);
-  }, [exportingJson]);
+  const handleExportJsonBackup = () => {
+    const payload = {
+      app: 'VĨ LƯƠNG BUSINESS',
+      version: '1.0.0',
+      exportedAt: new Date().toISOString(),
+      orders,
+      customers,
+      inventory,
+      settings,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `vi-luong-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    dispatchActionTtsEvent('save', {
+      entity: 'file sao lưu',
+      message: 'Đã xuất file sao lưu toàn bộ dữ liệu',
+    });
+  };
 
   const handleImportJsonBackup = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file || importingJson) return;
-    const input = e.currentTarget;
-    const runId = ++importRunRef.current;
-    setImportingJson(true);
-    setSyncMessage('Đang đọc và kiểm tra file JSON...');
-
-    void (async () => {
-      const reader = new FileReader();
-      importReaderRef.current = reader;
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
       try {
-        const rawText = await withActionTimeout(new Promise<string>((resolve, reject) => {
-          reader.onload = () => resolve(String(reader.result || ''));
-          reader.onerror = () => reject(new Error('Không đọc được file JSON đã chọn.'));
-          reader.onabort = () => reject(new Error('Đã hủy nhập file JSON.'));
-          reader.readAsText(file);
-        }), 12_000, 'Đọc file JSON');
-        if (runId !== importRunRef.current) throw new Error('JSON_WORKER_CANCELLED');
-        const parsedResult = await runJsonWorkerRequest<JsonWorkerResult>({
-          id: runId, action: 'parse', text: rawText,
-        }, 12_000, (cancel) => { importWorkerCancelRef.current = cancel; });
-        if (runId !== importRunRef.current) throw new Error('JSON_WORKER_CANCELLED');
-        if (!Object.prototype.hasOwnProperty.call(parsedResult, 'payload')) throw new Error('File JSON không chứa dữ liệu hợp lệ.');
-        onRestoreBackup(parsedResult.payload as LocalDatabaseSnapshot | { orders?: Order[]; customers?: Customer[]; inventory?: InventoryItem[]; settings?: Partial<AppSettings> });
-        setSyncMessage('Đã khôi phục dữ liệu từ file JSON.');
-      } catch (error) {
-        const message = error instanceof Error ? error.message : 'Không thể nhập file JSON.';
-        if (message === 'JSON_WORKER_CANCELLED') setSyncMessage('Đã hủy nhập file JSON.');
-        else setSyncMessage(`Nhập JSON thất bại: ${message}`);
-      } finally {
-        if (reader.readyState === FileReader.LOADING) {
-          try { reader.abort(); } catch { /* ignore */ }
-        }
-        if (importReaderRef.current === reader) importReaderRef.current = null;
-        importWorkerCancelRef.current = null;
-        input.value = '';
-        if (runId === importRunRef.current) setImportingJson(false);
+        const parsed = JSON.parse(String(reader.result));
+        onRestoreBackup(parsed);
+        setSyncMessage('Đã khôi phục toàn bộ dữ liệu từ file JSON.');
+      } catch {
+        setSyncMessage('File sao lưu không hợp lệ.');
       }
-    })();
+    };
+    reader.readAsText(file);
   };
 
-  useEffect(() => {
-    if (!importingJson) return;
-    return registerBackModalHandler('settings-json-import', () => {
-      importRunRef.current += 1;
-      try { importReaderRef.current?.abort(); } catch { /* reader may have completed */ }
-      importWorkerCancelRef.current?.();
-      importWorkerCancelRef.current = null;
-      importReaderRef.current = null;
-      setImportingJson(false);
-      setSyncMessage('Đã hủy nhập JSON bằng nút Trở về.');
-      return true;
-    });
-  }, [importingJson]);
+  const themes: Array<{ id: ThemeId; name: string; desc: string; preview: string }> = [
+    { id: 'liquid', name: 'Liquid Glass 3D', desc: 'Kính lỏng thủy tinh mặc định', preview: 'bg-gradient-to-br from-purple-200 via-sky-100 to-white border-white' },
+    { id: 'white', name: 'Kính Trắng Sáng', desc: 'Sáng rõ, phản quang cao', preview: 'bg-gradient-to-br from-purple-100 to-white border-white' },
+    { id: 'sky', name: 'Kính Xanh Da Trời', desc: 'Tươi mát ban ngày', preview: 'bg-gradient-to-br from-violet-200 to-sky-200 border-white' },
+    { id: 'cobalt', name: 'Kính Xanh Đêm', desc: 'Tối sang trọng, dịu mắt', preview: 'bg-gradient-to-br from-indigo-950 to-blue-900 border-blue-400' },
+    { id: 'frosted', name: 'Viền Sáng Thủy Tinh', desc: 'Kính mờ phản quang tối', preview: 'bg-gradient-to-br from-slate-900 to-indigo-950 border-sky-300/70' },
+  ];
 
   return (
-    <div className="w-full min-w-0 max-w-full space-y-6">
-      <div className="sticky top-0 z-40 w-full min-w-0 max-w-full pt-[env(safe-area-inset-top)]">
-        <div className="box-border w-full min-w-0 max-w-full overflow-hidden rounded-2xl border border-white/60 bg-white/85 p-2 pb-3 shadow-lg backdrop-blur-xl dark:border-white/10 dark:bg-slate-950/85 space-y-2">
-        <div className="flex w-full min-w-0 max-w-full gap-1.5 overflow-x-auto overflow-y-hidden whitespace-nowrap pb-1 pl-1 pr-4 scroll-smooth overscroll-x-contain [scrollbar-width:none] [scroll-padding-inline:1rem] [-webkit-overflow-scrolling:touch]">
-          {settingsSections.map((section) => (
-            <button key={section.id} type="button" onClick={() => jumpToSettingsSection(section.id)}
-              title={section.hint} className={`shrink-0 rounded-xl px-3 py-2 text-[11px] font-extrabold transition ${activeSettingsSection === section.id ? 'bg-violet-600 text-white shadow-md' : 'bg-white/60 text-slate-700 dark:bg-white/5 dark:text-slate-200'}`}>
-              {section.label}
-              {section.id === 'ai' && !aiHealth.connected && <span className="ml-1 inline-block h-1.5 w-1.5 rounded-full bg-amber-500 align-middle" />}
-              {section.id === 'assistant' && (diagnosticsSnapshot.background?.ok === false || diagnosticsSnapshot.overlay?.ok === false) && <span className="ml-1 inline-block h-1.5 w-1.5 rounded-full bg-amber-500 align-middle" />}
-              {section.id === 'voice' && diagnosticsSnapshot.tts?.ok === false && <span className="ml-1 inline-block h-1.5 w-1.5 rounded-full bg-amber-500 align-middle" />}
-              {section.id === 'system' && (diagnosticsSnapshot.battery?.ok === false || diagnosticsSnapshot.notifications?.ok === false) && <span className="ml-1 inline-block h-1.5 w-1.5 rounded-full bg-amber-500 align-middle" />}
-            </button>
-          ))}
-          <button type="button" onClick={() => { jumpToSettingsSection('system', 'settings-diagnostics-section'); void scanSettingsDiagnostics(); }} className="shrink-0 rounded-xl border border-emerald-400/60 bg-emerald-500/10 px-3 py-2 text-[11px] font-extrabold text-emerald-800 dark:text-emerald-200">Chẩn đoán 1 chạm</button>
-        </div>
-        <div className="relative">
-          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-          <input value={settingsSearch} onChange={(e) => setSettingsSearch(e.target.value)} placeholder="Tìm nhanh cài đặt: pin, Gmail, Vosk, giọng đọc, máy in..." className="w-full rounded-xl border border-white/60 bg-white/70 py-2.5 pl-9 pr-3 text-xs font-semibold outline-none dark:border-white/10 dark:bg-slate-900/70" />
-          {settingsSearch.trim() && <div className="relative z-40 mt-1 max-h-64 overflow-y-auto rounded-xl border border-white/70 bg-white p-2 shadow-xl dark:border-white/10 dark:bg-slate-900">
-            {[
-              { label: 'Địa chỉ cửa hàng', section: 'account' as const, id: 'shop-address-section' },
-              { label: 'Google Drive Backup / Restore', section: 'account' as const, id: 'google-drive-settings-section' },
-              { label: 'Sao lưu tự động 23:00 / giữ 7 ngày / file backup', section: 'account' as const, id: 'google-drive-settings-section' },
-              { label: 'Gmail / Google / Firebase', section: 'account' as const, id: 'google-account-settings-section' },
-              { label: '7 khe AI / Auto-Fallback / API Key', section: 'ai' as const, id: 'ai-api-section' },
-              { label: 'Trợ lý chạy nền / OK trợ lý / Wakeword', section: 'assistant' as const, id: 'assistant-controls-section' },
-              { label: 'Màn hình khóa / Bong bóng / Lắc / Bỏ túi / Vosk', section: 'assistant' as const, id: 'assistant-controls-section' },
-              { label: 'Âm lượng trợ lý độc lập / Media / TTS', section: 'voice' as const, id: 'voice-settings-section' },
-              { label: 'Giọng Android / tốc độ / cao độ', section: 'voice' as const, id: 'voice-settings-section' },
-              { label: 'Tối ưu pin / Firebase / Đồng bộ', section: 'system' as const, id: 'cloud-system-settings-section' },
-              { label: 'In hóa đơn / Máy in Wi-Fi / In file', section: 'system' as const, id: 'print-settings-section' },
-              { label: 'Chẩn đoán / Nhật ký lỗi / Dọn cache', section: 'system' as const, id: 'settings-diagnostics-section' },
-              { label: 'Logo / Chữ ký / Giao diện / APK', section: 'system' as const, id: 'system-appearance-settings-section' },
-              { label: 'Lấy vị trí GPS cửa hàng', section: 'account' as const, id: 'shop-address-section' },
-              { label: 'Thông tin ngân hàng / tài khoản nhận tiền trong thói quen AI', section: 'assistant' as const, id: 'assistant-controls-section' },
-              { label: 'Gmail đồng bộ / tài khoản Google', section: 'account' as const, id: 'google-account-settings-section' },
-              { label: 'Firebase Project ID / cấu hình Firebase', section: 'account' as const, id: 'google-account-settings-section' },
-              { label: 'Gemini / Groq / OpenRouter / Hugging Face / Cohere / Mistral / Together', section: 'ai' as const, id: 'ai-api-section' },
-              { label: 'Auto Fallback / ưu tiên model AI / kiểm tra API', section: 'ai' as const, id: 'ai-api-section' },
-              { label: 'Google Gemini / OpenWeatherMap / YouTube Data / Google Maps API Key', section: 'ai' as const, id: 'ai-api-section' },
-              { label: 'Trợ lý mặc định MagicOS / quyền trợ lý mặc định', section: 'assistant' as const, id: 'assistant-controls-section' },
-              { label: 'Bong bóng nổi / quyền màn hình khóa / overlay', section: 'assistant' as const, id: 'assistant-controls-section' },
-              { label: 'Adaptive Hybrid / SoundTrigger / AudioRecord / Vosk KWS', section: 'assistant' as const, id: 'assistant-controls-section' },
-              { label: 'Cảm biến bỏ túi / lắc 2 cái / khóa chéo', section: 'assistant' as const, id: 'assistant-controls-section' },
-              { label: 'Giọng đọc Android / engine TTS / bộ nhớ giọng', section: 'voice' as const, id: 'voice-settings-section' },
-              { label: 'Âm lượng trợ lý / đọc thông báo / media', section: 'voice' as const, id: 'voice-settings-section' },
-              { label: 'Tốc độ đọc / cao độ / tùy chỉnh giọng', section: 'voice' as const, id: 'voice-settings-section' },
-              { label: '20 mẫu hóa đơn / mẫu in mặc định', section: 'system' as const, id: 'print-settings-section' },
-              { label: 'Máy in Wi-Fi / LAN / RAW TCP 9100', section: 'system' as const, id: 'print-settings-section' },
-              { label: 'Chọn file PDF JPG PNG TXT để in', section: 'system' as const, id: 'print-settings-section' },
-              { label: 'Lịch sử lỗi / Nhật ký AI / sao chép lỗi', section: 'system' as const, id: 'settings-diagnostics-section' },
-              { label: 'Tối ưu pin ROM Trung Quốc / HONOR MagicOS', section: 'system' as const, id: 'cloud-system-settings-section' },
-            ].filter((item) => normalizeSettingsSearchText(item.label).includes(normalizeSettingsSearchText(settingsSearch))).map((item) => <button key={item.id + item.label} type="button" onClick={() => { jumpToSettingsSection(item.section, item.id); setSettingsSearch(''); }} className="block w-full rounded-lg px-3 py-2 text-left text-xs font-bold hover:bg-violet-500/10">{item.label} <span className="text-[10px] text-slate-500">· {settingsSections.find((s) => s.id === item.section)?.label}</span></button>)}
-            {!['Địa chỉ cửa hàng','Google Drive Backup / Restore','Gmail / Google / Firebase','7 khe AI / Auto-Fallback / API Key','Trợ lý chạy nền / OK trợ lý / Wakeword','Màn hình khóa / Bong bóng / Lắc / Bỏ túi / Vosk','Âm lượng trợ lý độc lập / Media / TTS','Giọng Android / tốc độ / cao độ','Tối ưu pin / Firebase / Đồng bộ','In hóa đơn / Máy in Wi-Fi / In file','Chẩn đoán / Nhật ký lỗi / Dọn cache','Logo / Chữ ký / Giao diện / APK','Lấy vị trí GPS cửa hàng','Thông tin ngân hàng / tài khoản nhận tiền trong thói quen AI','Sao lưu tự động 23:00 / giữ 7 ngày / file backup','Gmail đồng bộ / tài khoản Google','Firebase Project ID / cấu hình Firebase','Gemini / Groq / OpenRouter / Hugging Face / Cohere / Mistral / Together','Auto Fallback / ưu tiên model AI / kiểm tra API','Google Gemini / OpenWeatherMap / YouTube Data / Google Maps API Key','Trợ lý mặc định MagicOS / quyền trợ lý mặc định','Bong bóng nổi / quyền màn hình khóa / overlay','Adaptive Hybrid / SoundTrigger / AudioRecord / Vosk KWS','Cảm biến bỏ túi / lắc 2 cái / khóa chéo','Giọng đọc Android / engine TTS / bộ nhớ giọng','Âm lượng trợ lý / đọc thông báo / media','Tốc độ đọc / cao độ / tùy chỉnh giọng','20 mẫu hóa đơn / mẫu in mặc định','Máy in Wi-Fi / LAN / RAW TCP 9100','Chọn file PDF JPG PNG TXT để in','Lịch sử lỗi / Nhật ký AI / sao chép lỗi','Tối ưu pin ROM Trung Quốc / HONOR MagicOS'].some((label) => normalizeSettingsSearchText(label).includes(normalizeSettingsSearchText(settingsSearch))) && <p className="p-3 text-xs text-slate-500">Không tìm thấy mục khớp. Thử từ khóa khác.</p>}
-          </div>}
-        </div>
-        </div>
-      </div>
+    <div className="space-y-6">
       {/* Cài đặt > Địa chỉ cửa hàng */}
       <form
         id="shop-address-section"
@@ -1689,7 +1182,7 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
       </form>
 
       {/* Trợ Lý Liquid 3D — Quản lý 7 khe API Key */}
-      <div id="ai-api-section" className="app-card p-5 space-y-4 scroll-mt-36">
+      <div className="app-card p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <Icon3D name="smartphone" size={48} />
@@ -2054,7 +1547,6 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
               Hỗ trợ 1 chạm Dán từ bộ nhớ tạm (@capacitor/clipboard) và Lưu cục bộ (@capacitor/preferences).
             </p>
           </div>
-          <WeatherCalendarWidgetPicker />
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             <ApiKeyCard
               title="1. Google Gemini API Key"
@@ -2106,7 +1598,6 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
       </div>
 
       {/* Real Google Drive Sync Service Panel */}
-      <div id="google-drive-settings-section" className="scroll-mt-36">
       <GoogleDriveSyncPanel
         settings={settings}
         onUpdateSettings={onUpdateSettings}
@@ -2117,10 +1608,9 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
         onRunSmartBackupNow={onRunSmartBackupNow}
         onOpenRestoreModal={onOpenRestoreModal}
       />
-      </div>
 
       {/* Row 1: Google Account + Cloud Sync */}
-      <div id="google-account-settings-section" className="grid grid-cols-1 lg:grid-cols-2 gap-6 scroll-mt-36">
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <div className="app-card-muted p-4 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0 flex-1">
@@ -2241,7 +1731,7 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
           <div className="flex items-center gap-3">
             <Icon3D name="sync" size={48} />
             <div>
-              <h2 id="cloud-system-settings-section" className="text-base font-extrabold scroll-mt-36">Đồng bộ Đám mây & Tối ưu pin ROM TQ</h2>
+              <h2 className="text-base font-extrabold">Đồng bộ Đám mây & Tối ưu pin ROM TQ</h2>
               <p className="text-xs app-text-muted">Firebase · File JSON nội bộ · Chạy ngầm 24/7</p>
             </div>
           </div>
@@ -2249,49 +1739,32 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
           <div className="flex flex-wrap gap-2.5">
             <button
               type="button"
-              onClick={() => { void handleFirebaseSync(); }}
-              disabled={savingLocalSnapshot}
-              aria-busy={savingLocalSnapshot}
-              className="btn-glass-3d min-h-[44px] px-4 text-xs font-bold flex items-center gap-2 cursor-pointer disabled:opacity-60"
+              onClick={handleFirebaseSync}
+              className="btn-glass-3d min-h-[44px] px-4 text-xs font-bold flex items-center gap-2 cursor-pointer"
             >
-              {savingLocalSnapshot ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Icon3D name="sync" size={28} />}
-              <span>{savingLocalSnapshot ? 'Đang tạo snapshot...' : 'Đồng bộ ngay'}</span>
+              <Icon3D name="sync" size={28} />
+              <span>Đồng bộ ngay</span>
             </button>
             <button
               type="button"
-              onClick={() => { void handleFirebaseRestore(); }}
-              disabled={importingJson}
-              className="btn-glass-secondary min-h-[44px] px-4 text-xs font-bold cursor-pointer disabled:opacity-60"
+              onClick={handleFirebaseRestore}
+              className="btn-glass-secondary min-h-[44px] px-4 text-xs font-bold cursor-pointer"
             >
               Khôi phục Firebase
             </button>
             <button
               type="button"
-              onClick={() => { void handleExportJsonBackup(); }}
-              disabled={exportingJson}
-              aria-busy={exportingJson}
-              className="btn-glass-secondary min-h-[44px] px-4 text-xs font-bold flex items-center gap-2 cursor-pointer disabled:opacity-60 disabled:cursor-wait"
+              onClick={handleExportJsonBackup}
+              className="btn-glass-secondary min-h-[44px] px-4 text-xs font-bold flex items-center gap-2 cursor-pointer"
             >
-              {exportingJson ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Icon3D name="save" size={28} />}
-              <span>{exportingJson ? 'Đang xuất JSON...' : 'Xuất JSON'}</span>
+              <Icon3D name="save" size={28} />
+              <span>Xuất JSON</span>
             </button>
-            {exportingJson && (
-              <button
-                type="button"
-                onClick={cancelJsonExport}
-                className="btn-glass-secondary min-h-[44px] px-4 text-xs font-bold text-rose-700 dark:text-rose-300 cursor-pointer"
-              >
-                Hủy xuất
-              </button>
-            )}
-            <label className={`btn-glass-secondary min-h-[44px] px-4 text-xs font-bold flex items-center gap-2 ${importingJson ? 'opacity-60 cursor-wait' : 'cursor-pointer'}`} aria-busy={importingJson}>
-              {importingJson ? <RefreshCw className="w-4 h-4 animate-spin" /> : <Icon3D name="drive" size={28} />}
-              <span>{importingJson ? 'Đang nhập JSON...' : 'Nhập từ file'}</span>
-              <input type="file" accept=".json" onChange={handleImportJsonBackup} disabled={importingJson} className="hidden" />
+            <label className="btn-glass-secondary min-h-[44px] px-4 text-xs font-bold flex items-center gap-2 cursor-pointer">
+              <Icon3D name="drive" size={28} />
+              <span>Nhập từ file</span>
+              <input type="file" accept=".json" onChange={handleImportJsonBackup} className="hidden" />
             </label>
-            {importingJson && (
-              <button type="button" onClick={() => { importRunRef.current += 1; try { importReaderRef.current?.abort(); } catch { /* ignore */ } importWorkerCancelRef.current?.(); importWorkerCancelRef.current = null; importReaderRef.current = null; setImportingJson(false); setSyncMessage('Đã hủy nhập JSON.'); }} className="btn-glass-secondary min-h-[44px] px-4 text-xs font-bold text-rose-700 cursor-pointer">Hủy nhập</button>
-            )}
           </div>
 
           {syncMessage && (
@@ -2492,50 +1965,35 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
             <div className="flex flex-wrap gap-2">
               <button
                 type="button"
-                disabled={firebaseConfigBusy !== null}
-                aria-busy={firebaseConfigBusy === 'save'}
                 onClick={async () => {
-                  if (firebaseConfigBusy) return;
-                  setFirebaseConfigBusy('save');
-                  try {
-                    const diag = await withActionTimeout(() => saveRuntimeFirebaseConfig(firebaseDraft), 8_000, 'Lưu cấu hình Firebase');
-                    if (diag.config.projectId) onUpdateSettings({ firebaseProjectId: diag.config.projectId });
-                    setFirebaseConfigMsg({
-                      ok: diag.isCompleteForWebAuth,
-                      text: diag.isCompleteForWebAuth
-                        ? `Đã lưu cấu hình Firebase (${diag.config.projectId}) vào máy.`
-                        : `Đã lưu, nhưng vẫn còn thiếu: ${diag.missingRequiredKeys.join(', ')}.`,
-                    });
-                  } catch (error) {
-                    setFirebaseConfigMsg({ ok: false, text: error instanceof Error ? error.message : 'Không lưu được cấu hình Firebase.' });
-                  } finally {
-                    setFirebaseConfigBusy(null);
+                  const diag = await saveRuntimeFirebaseConfig(firebaseDraft);
+                  if (diag.config.projectId) {
+                    onUpdateSettings({ firebaseProjectId: diag.config.projectId });
                   }
+                  setFirebaseConfigMsg({
+                    ok: diag.isCompleteForWebAuth,
+                    text: diag.isCompleteForWebAuth
+                      ? `Đã lưu cấu hình Firebase (${diag.config.projectId}) vào máy.`
+                      : `Đã lưu, nhưng vẫn còn thiếu: ${diag.missingRequiredKeys.join(', ')}.`,
+                  });
                 }}
-                className="btn-glass-3d min-h-[38px] px-4 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                className="btn-glass-3d min-h-[38px] px-4 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
               >
                 <Save className="w-3.5 h-3.5" />
                 <span>Lưu cấu hình Firebase</span>
               </button>
               <button
                 type="button"
-                disabled={firebaseConfigBusy !== null}
-                aria-busy={firebaseConfigBusy === 'clear'}
                 onClick={async () => {
-                  if (firebaseConfigBusy) return;
-                  setFirebaseConfigBusy('clear');
-                  try {
-                    const diag = await withActionTimeout(() => clearRuntimeFirebaseConfig(), 8_000, 'Xóa cấu hình Firebase');
-                    setFirebaseDraft(diag.config);
-                    setFirebaseSnippetText('');
-                    setFirebaseConfigMsg({ ok: true, text: 'Đã xóa cấu hình Firebase lưu cục bộ (chỉ giữ biến môi trường build nếu có).' });
-                  } catch (error) {
-                    setFirebaseConfigMsg({ ok: false, text: error instanceof Error ? error.message : 'Không xóa được cấu hình Firebase.' });
-                  } finally {
-                    setFirebaseConfigBusy(null);
-                  }
+                  const diag = await clearRuntimeFirebaseConfig();
+                  setFirebaseDraft(diag.config);
+                  setFirebaseSnippetText('');
+                  setFirebaseConfigMsg({
+                    ok: true,
+                    text: 'Đã xóa cấu hình Firebase lưu cục bộ (chỉ giữ biến môi trường build nếu có).',
+                  });
                 }}
-                className="btn-glass-secondary min-h-[38px] px-3 text-xs font-bold cursor-pointer disabled:opacity-60"
+                className="btn-glass-secondary min-h-[38px] px-3 text-xs font-bold cursor-pointer"
               >
                 Xóa cấu hình lưu tay
               </button>
@@ -2581,11 +2039,7 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
                     return;
                   }
                   try {
-                    const res = await withActionTimeout(
-                      () => bridge.requestIgnoreBatteryOptimization!(),
-                      12_000,
-                      'Xin miễn tối ưu pin'
-                    );
+                    const res = await bridge.requestIgnoreBatteryOptimization();
                     const ignored = Boolean(res?.ignored);
                     onUpdateSettings({
                       permissions: {
@@ -2620,13 +2074,11 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
                     setBatteryStatusNote('Mở trên APK Android: Cài đặt → Pin → Khởi chạy ứng dụng → Tắt tự động.');
                     return;
                   }
-                  try {
-                    const honor = await withActionTimeout(() => nativeOpenHonorBackgroundSettings(), 8_000, 'Mở cài đặt chạy nền HONOR');
-                    if (!honor?.opened) await withActionTimeout(() => nativeOpenBatteryOptimizationSettings(), 8_000, 'Mở cài đặt tối ưu pin');
-                    setBatteryStatusNote('Trên HONOR/MagicOS: vào Khởi chạy ứng dụng → tắt Quản lý tự động → bật Tự khởi chạy & Chạy nền.');
-                  } catch (error) {
-                    setBatteryStatusNote(error instanceof Error ? error.message : 'Không mở được cài đặt chạy nền. Anh có thể mở thủ công trong Cài đặt Android.');
+                  const honor = await nativeOpenHonorBackgroundSettings();
+                  if (!honor?.opened) {
+                    await nativeOpenBatteryOptimizationSettings();
                   }
+                  setBatteryStatusNote('Trên HONOR/MagicOS: vào Khởi chạy ứng dụng → tắt Quản lý tự động → bật Tự khởi chạy & Chạy nền.');
                 }}
                 className="btn-glass-secondary min-h-[38px] px-3 text-xs font-bold cursor-pointer whitespace-nowrap"
               >
@@ -2640,22 +2092,16 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
                     setBatteryStatusNote('Thử bong bóng nổi hệ thống chỉ khả dụng trên APK Android.');
                     return;
                   }
-                  try {
-                    const res = await withActionTimeout(() => bridge.showFloatingBubble!({
-                      visible: true,
-                      trigger: 'settings_test',
-                      bubbleMode: 'floating_only',
-                    } as Parameters<NonNullable<typeof bridge.showFloatingBubble>>[0]), 8_000, 'Thử bong bóng nổi');
-                    if (res?.permissionRequired) {
-                      setBatteryStatusNote('Chưa cấp quyền "Hiển thị trên ứng dụng khác". Đang mở cài đặt...');
-                      await withActionTimeout(() => bridge.requestOverlayPermission?.() || Promise.resolve(null), 8_000, 'Mở quyền overlay');
-                    } else if (res?.shown) {
-                      setBatteryStatusNote('Đã bật bong bóng Liquid Glass 3D (kéo thả được, có nút X ẩn gọn).');
-                    } else {
-                      setBatteryStatusNote('Android chưa xác nhận đã hiển thị bong bóng nổi. Anh kiểm tra quyền overlay rồi thử lại.');
-                    }
-                  } catch (error) {
-                    setBatteryStatusNote(error instanceof Error ? error.message : 'Không thể bật bong bóng nổi.');
+                  const res = await bridge.showFloatingBubble({
+                    visible: true,
+                    trigger: 'settings_test',
+                    bubbleMode: 'floating_only',
+                  } as Parameters<NonNullable<typeof bridge.showFloatingBubble>>[0]);
+                  if (res?.permissionRequired) {
+                    setBatteryStatusNote('Chưa cấp quyền "Hiển thị trên ứng dụng khác". Đang mở cài đặt...');
+                    await bridge.requestOverlayPermission?.().catch(() => {});
+                  } else if (res?.shown) {
+                    setBatteryStatusNote('Đã bật bong bóng Liquid Glass 3D (kéo thả được, có nút X ẩn gọn).');
                   }
                 }}
                 className="btn-glass-secondary min-h-[38px] px-3 text-xs font-bold cursor-pointer whitespace-nowrap"
@@ -2961,12 +2407,12 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
         </div>
 
         {/* Synchronized Background Assistant ON/OFF Switch */}
-        <div id="assistant-controls-section" className="app-card-muted p-4 space-y-3 border border-white/70 scroll-mt-48">
+        <div className="app-card-muted p-4 space-y-3 border border-white/70">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0 flex-1">
               <Icon3D name="assistant" size={36} />
               <div className="min-w-0">
-                <p className="text-sm font-extrabold">Trợ lý chạy nền · Chờ &ldquo;OK Trợ lý&rdquo;</p>
+                <p className="text-sm font-extrabold">Trợ lý chạy nền (Chờ &ldquo;OK Trợ lý&rdquo;)</p>
                 <p className="text-xs app-text-muted break-words">
                   Trạng thái thực tế:{' '}
                   <strong
@@ -3036,12 +2482,8 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
               <button
                 type="button"
                 onClick={async () => {
-                  try {
-                    await withActionTimeout(() => getBridge()?.requestMicrophonePermission?.() || Promise.resolve(null), 8_000, 'Xin quyền micro');
-                    await withActionTimeout(() => handleRefreshVoiceDiagnosticsClick(), 10_000, 'Làm mới chẩn đoán micro');
-                  } catch (error) {
-                    setVoiceDiagCopyStatus(error instanceof Error ? error.message : 'Không hoàn tất được yêu cầu quyền micro.');
-                  }
+                  await getBridge()?.requestMicrophonePermission?.();
+                  await handleRefreshVoiceDiagnosticsClick();
                 }}
                 className="px-2.5 py-1 rounded-xl font-extrabold bg-rose-500/20 border border-rose-400/60 text-rose-700 dark:text-rose-200 cursor-pointer"
               >
@@ -3264,16 +2706,15 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
               <button
                 type="button"
                 onClick={async () => {
-                  try {
-                    const res = await withActionTimeout(() => getBridge()?.requestAddQuickSettingsTile?.() || Promise.resolve(null), 8_000, 'Thêm Quick Settings');
-                    onSpeakText(res?.message || 'Đã gửi yêu cầu thêm hai ô OK Trợ lý AI và Đọc thông báo vào Quick Settings Android.');
-                  } catch (error) {
-                    setBatteryStatusNote(error instanceof Error ? error.message : 'Không thêm được ô Quick Settings.');
-                  }
+                  const res = await getBridge()?.requestAddQuickSettingsTile?.().catch(() => null);
+                  onSpeakText(
+                    res?.message ||
+                      'Kéo thanh thông báo Android xuống và thêm ô OK Trợ lý AI vào Quick Settings.'
+                  );
                 }}
                 className="btn-glass-secondary min-h-[38px] px-3.5 text-xs font-extrabold cursor-pointer"
               >
-                Thêm 2 nút Quick Settings Android
+                Ghim phím Quick Settings Android
               </button>
             )}
           </div>
@@ -3525,7 +2966,7 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
           </div>
         </div>
 
-        <div id="voice-settings-section" className="grid grid-cols-1 md:grid-cols-2 gap-5 scroll-mt-36">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
           <div className="app-card-muted p-4 space-y-3">
             <div className="flex items-center justify-between text-xs font-bold">
               <span className="flex items-center gap-2">
@@ -3756,14 +3197,6 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
               </button>
             </div>
 
-            {settings.voicePersona === 'funny_girl_offline' && (
-              <div className="rounded-xl border border-violet-300/50 bg-violet-500/10 p-3 text-[11px] app-text-muted">
-                <strong className="text-violet-700 dark:text-violet-300">Nữ hài hước · Offline ưu tiên</strong>
-                <p className="mt-1">Tốc độ preset 1.12x · Cao độ 1.10x. Giọng được tổng hợp trực tiếp bởi Android TTS, không tải audio từ mạng. Có thể chỉnh tốc độ/cao độ thủ công bên trên.</p>
-                {offlineVoiceNote && <p className="mt-1">{offlineVoiceNote}</p>}
-              </div>
-            )}
-
             {ttsEngines.length > 0 && (
               <div className="space-y-1">
                 <label htmlFor="vl-tts-engine" className="text-[11px] font-bold app-text-muted block">
@@ -3845,8 +3278,8 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
                 <div>
                   <div className="flex items-center justify-between text-[11px] app-text-muted font-semibold">
                     <span>{voice.regionLabel}</span>
-                    <span className={downloaded || voice.id === 'funny_girl_offline' ? 'text-emerald-700 dark:text-emerald-300 font-bold' : ''}>
-                      {isDownloading ? 'Đang tải...' : voice.id === 'funny_girl_offline' ? 'TTS hệ thống · Offline' : downloaded ? 'Đã tải' : 'Chưa tải'}
+                    <span className={downloaded ? 'text-emerald-700 dark:text-emerald-300 font-bold' : ''}>
+                      {isDownloading ? 'Đang tải...' : downloaded ? 'Đã tải' : 'Chưa tải'}
                     </span>
                   </div>
                   <p className="text-sm font-extrabold mt-1.5">{voice.name}</p>
@@ -3858,31 +3291,17 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
                   disabled={isDownloading}
                   onClick={async () => {
                     setVoiceDownloadError('');
-                    if (voice.id === 'funny_girl_offline') {
-                      const offlineVi = ttsVoices.filter((v) => v.isVietnamese && !v.networkRequired);
-                      const femaleHints = ['female', 'fem', 'woman', 'girl', 'mai', 'linh', 'lan', 'hoa', 'thuy', 'thúy', 'yen', 'yến', 'ngoc', 'ngọc', 'my', 'mỹ', 'nu'];
-                      const selected = offlineVi.find((v) => femaleHints.some((hint) => v.name.toLowerCase().includes(hint))) || offlineVi[0];
-                      const nextVoiceName = selected?.name || '';
-                      onUpdateSettings({ voicePersona: voice.id, speechRate: 1.12, voicePitch: 1.10, nativeTtsVoiceName: nextVoiceName });
-                      setGlobalTtsMeta({ persona: voice.id, speechRate: 1.12, customPitch: 1.10, nativeVoiceName: nextVoiceName });
-                      setGlobalTtsVoiceCustomization({ customPitch: 1.10, nativeVoiceName: nextVoiceName });
-                      void nativeSetNativeTtsVoiceConfig({ customPitch: 1.10, nativeVoiceName: nextVoiceName });
-                      if (!selected) setOfflineVoiceNote('Không tìm thấy gói giọng Việt offline. Android sẽ dùng giọng vi-VN mặc định; tải dữ liệu tiếng Việt trong cài đặt Text-to-Speech của máy.');
-                      else setOfflineVoiceNote(`Đang dùng voice offline: ${selected.name}.`);
-                      speakVietnamese('Báo cáo sếp, em đã vào vị trí. Việc khó cứ để em xử lý, miễn là số tiền và tên khách không được sai một ly.', { volume: settings.assistantVolume, persona: voice.id, rate: 1.12, pitch: 1.10, nativeVoiceName: nextVoiceName, enabled: true, interrupt: true });
-                      return;
-                    }
                     if (downloaded) {
                       onUpdateSettings({ voicePersona: voice.id });
-                      await withActionTimeout(() => previewVoicePersona(voice.id, settings.assistantVolume), 15_000, 'Nghe thử giọng');
+                      await previewVoicePersona(voice.id, settings.assistantVolume);
                       return;
                     }
                     setDownloadingVoiceId(voice.id);
                     try {
-                      const res = await withActionTimeout(() => downloadAndPlayVoicePersona(
+                      const res = await downloadAndPlayVoicePersona(
                         voice.id,
                         settings.assistantVolume
-                      ), 45_000, 'Tải gói giọng nói');
+                      );
                       if (res.ok) {
                         const verified = await verifyDownloadedVoicePersonas();
                         onUpdateSettings({
@@ -3892,8 +3311,6 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
                       } else {
                         setVoiceDownloadError(res.error || 'Tải giọng nói thất bại.');
                       }
-                    } catch (error) {
-                      setVoiceDownloadError(error instanceof Error ? error.message : 'Tải giọng nói thất bại.');
                     } finally {
                       setDownloadingVoiceId(null);
                     }
@@ -3902,11 +3319,9 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
                 >
                   {isDownloading
                     ? 'Đang tải...'
-                    : voice.id === 'funny_girl_offline'
+                    : downloaded
                       ? 'Chọn & Nghe thử'
-                      : downloaded
-                        ? 'Chọn & Nghe thử'
-                        : 'Tải về & Nghe'}
+                      : 'Tải về & Nghe'}
                 </button>
               </div>
             );
@@ -3915,7 +3330,7 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
       </div>
 
       {/* In ấn: 20 Mẫu hóa đơn, Máy in Wi-Fi / LAN & In từ File trên điện thoại */}
-      <div id="print-settings-section" className="grid grid-cols-1 lg:grid-cols-2 gap-6 scroll-mt-36">
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <div className="app-card p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3">
@@ -3983,24 +3398,20 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
                 type="button"
                 disabled={wifiScanning}
                 onClick={async () => {
-                  if (wifiScanning) return;
                   setWifiScanning(true);
                   setWifiStatusMsg('Đang quét tìm máy in Wi-Fi / LAN trong mạng...');
-                  try {
-                    const res = await withActionTimeout(nativeScanWifiPrinters(), 9_000, 'Quét máy in Wi-Fi');
-                    if (res.printers && res.printers.length > 0) {
-                      setWifiFoundList(res.printers);
-                      setWifiPrinterName(res.printers[0].name);
-                      setWifiPrinterIp(res.printers[0].ip);
-                      setWifiPrinterPort(res.printers[0].port || 9100);
-                      setWifiStatusMsg(`Tìm thấy ${res.printers.length} máy in Wi-Fi.`);
-                    } else {
-                      setWifiStatusMsg(res.error || 'Chưa thấy máy in tự động, anh có thể nhập IP tĩnh (VD: 192.168.1.200).');
-                    }
-                  } catch (error) {
-                    setWifiStatusMsg(error instanceof Error ? error.message : 'Quét máy in Wi-Fi thất bại.');
-                  } finally {
-                    setWifiScanning(false);
+                  const res = await nativeScanWifiPrinters();
+                  setWifiScanning(false);
+                  if (res.printers && res.printers.length > 0) {
+                    setWifiFoundList(res.printers);
+                    setWifiPrinterName(res.printers[0].name);
+                    setWifiPrinterIp(res.printers[0].ip);
+                    setWifiPrinterPort(res.printers[0].port || 9100);
+                    setWifiStatusMsg(`Tìm thấy ${res.printers.length} máy in Wi-Fi.`);
+                  } else {
+                    setWifiStatusMsg(
+                      res.error || 'Chưa thấy máy in tự động, anh có thể nhập IP tĩnh (VD: 192.168.1.200).'
+                    );
                   }
                 }}
                 className="btn-glass-secondary min-h-[34px] px-3 text-[11px] font-extrabold cursor-pointer disabled:opacity-60"
@@ -4057,7 +3468,7 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
             <div className="flex flex-wrap gap-2">
               <button
                 type="button"
-                onClick={() => {
+                onClick={async () => {
                   const ip = wifiPrinterIp.trim();
                   if (!ip) {
                     setWifiStatusMsg('Vui lòng nhập IP máy in trước khi lưu.');
@@ -4085,70 +3496,56 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
               </button>
               <button
                 type="button"
-                disabled={wifiActionBusy !== null}
                 onClick={async () => {
                   const ip = wifiPrinterIp.trim();
                   if (!ip) {
                     setWifiStatusMsg('Vui lòng nhập IP máy in để kiểm tra.');
                     return;
                   }
-                  if (wifiActionBusy) return;
-                  setWifiActionBusy('test');
-                  try {
-                    setWifiStatusMsg(`Đang kiểm tra TCP ${ip}:${wifiPrinterPort}...`);
-                    const test = await withActionTimeout(nativeTestWifiPrinter(ip, wifiPrinterPort || 9100), 8_000, 'Kiểm tra TCP máy in');
-                    setWifiStatusMsg(test.reachable
+                  setWifiStatusMsg(`Đang kiểm tra TCP ${ip}:${wifiPrinterPort}...`);
+                  const test = await nativeTestWifiPrinter(ip, wifiPrinterPort || 9100);
+                  setWifiStatusMsg(
+                    test.reachable
                       ? `Kết nối TCP ${ip}:${wifiPrinterPort} thành công ✓`
-                      : test.error || `Chưa kết nối được tới ${ip}:${wifiPrinterPort}.`);
-                  } catch (error) {
-                    setWifiStatusMsg(error instanceof Error ? error.message : 'Kiểm tra TCP thất bại.');
-                  } finally {
-                    setWifiActionBusy(null);
-                  }
+                      : test.error || `Chưa kết nối được tới ${ip}:${wifiPrinterPort}.`
+                  );
                 }}
-                className="btn-glass-secondary min-h-[36px] px-3 text-xs font-bold cursor-pointer disabled:opacity-60"
+                className="btn-glass-secondary min-h-[36px] px-3 text-xs font-bold cursor-pointer"
               >
-                {wifiActionBusy === 'test' ? 'Đang kiểm tra...' : 'Kiểm tra TCP'}
+                Kiểm tra TCP
               </button>
               <button
                 type="button"
-                disabled={wifiActionBusy !== null}
                 onClick={async () => {
                   const ip = wifiPrinterIp.trim();
                   if (!ip) {
                     setWifiStatusMsg('Vui lòng nhập IP máy in để in thử.');
                     return;
                   }
-                  if (wifiActionBusy) return;
-                  setWifiActionBusy('print');
-                  try {
-                    const res = await withActionTimeout(nativePrintOverWifi({
-                      ip,
-                      port: wifiPrinterPort || 9100,
-                      text: [
-                        '================================',
-                        '   VI LUONG Ai BUSINESS - TEST',
-                        `   Printer: ${wifiPrinterName || ip}`,
-                        `   Time: ${new Date().toLocaleString('vi-VN')}`,
-                        '   Ket noi Wi-Fi TCP 9100 OK!',
-                        '================================',
-                        '',
-                      ].join('\n'),
-                      copies: 1,
-                    }), 10_000, 'In thử Wi-Fi');
-                    setWifiStatusMsg(res.printed
+                  const res = await nativePrintOverWifi({
+                    ip,
+                    port: wifiPrinterPort || 9100,
+                    text: [
+                      '================================',
+                      '   VI LUONG Ai BUSINESS - TEST',
+                      `   Printer: ${wifiPrinterName || ip}`,
+                      `   Time: ${new Date().toLocaleString('vi-VN')}`,
+                      '   Ket noi Wi-Fi TCP 9100 OK!',
+                      '================================',
+                      '',
+                    ].join('\n'),
+                    copies: 1,
+                  });
+                  setWifiStatusMsg(
+                    res.printed
                       ? `Đã gửi trang in thử tới ${ip}:${wifiPrinterPort} ✓`
-                      : res.error || 'Chưa in thử được qua Wi-Fi.');
-                  } catch (error) {
-                    setWifiStatusMsg(error instanceof Error ? error.message : 'In thử Wi-Fi thất bại.');
-                  } finally {
-                    setWifiActionBusy(null);
-                  }
+                      : res.error || 'Chưa in thử được qua Wi-Fi.'
+                  );
                 }}
-                className="btn-glass-secondary min-h-[36px] px-3 text-xs font-bold flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                className="btn-glass-secondary min-h-[36px] px-3 text-xs font-bold flex items-center gap-1 cursor-pointer"
               >
                 <Printer className="w-3.5 h-3.5" />
-                <span>{wifiActionBusy === 'print' ? 'Đang in thử...' : 'In thử'}</span>
+                <span>In thử</span>
               </button>
               {settings.defaultWifiPrinter && (
                 <button
@@ -4169,69 +3566,6 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
               <p className="text-[11px] font-bold text-sky-800 dark:text-sky-200">{wifiStatusMsg}</p>
             )}
           </div>
-        </div>
-
-        {/* Chẩn đoán hệ thống 1 chạm */}
-        <div id="settings-diagnostics-section" className="app-card p-5 space-y-4 border border-emerald-400/50 scroll-mt-36">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-3"><ShieldCheck className="h-8 w-8 text-emerald-600" /><div><h2 className="text-base font-extrabold">Chẩn đoán hệ thống 1 chạm</h2><p className="text-xs app-text-muted">Kiểm tra quyền Android, chạy nền, TTS, cảm biến và cache tạm.</p></div></div>
-            <button type="button" onClick={() => void scanSettingsDiagnostics()} disabled={diagnosticsBusy} className="btn-glass-3d min-h-[38px] px-3 text-xs font-extrabold disabled:opacity-60"><RefreshCw className={`mr-1 inline h-3.5 w-3.5 ${diagnosticsBusy ? 'animate-spin' : ''}`} />{diagnosticsBusy ? 'Đang kiểm tra...' : 'Kiểm tra lại'}</button>
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-            {[
-              ['overlay','Hiển thị trên ứng dụng khác'],['notifications','Truy cập thông báo'],['microphone','Microphone'],['battery','Chạy nền / tối ưu pin'],['tts','Engine TTS'],['background','Trợ lý chạy nền'],['pocket','Cảm biến bỏ túi & Lắc 2 cái'],['cache','Dung lượng cache tạm'],
-            ].map(([key,label]) => { const item = diagnosticsSnapshot[key]; return <div key={key} className={`rounded-xl border p-3 text-xs ${!item ? 'border-slate-300/60 bg-slate-500/5' : item.ok ? 'border-emerald-400/60 bg-emerald-500/10' : item.ok === false ? 'border-rose-400/60 bg-rose-500/10' : 'border-amber-400/60 bg-amber-500/10'}`}><div className="flex items-center justify-between gap-2"><strong>{label}</strong><span className={`font-extrabold ${!item ? 'text-slate-500' : item.ok ? 'text-emerald-700 dark:text-emerald-300' : item.ok === false ? 'text-rose-700 dark:text-rose-300' : 'text-amber-700 dark:text-amber-300'}`}>{!item ? 'Chưa quét' : item.ok ? 'ĐẠT' : item.ok === false ? 'THIẾU / LỖI' : 'CHƯA RÕ'}</span></div><p className="mt-1 app-text-muted">{item?.detail || 'Bấm Kiểm tra lại để đọc trạng thái thực tế.'}</p>{key !== 'cache' && key !== 'pocket' && item?.ok === false && <button type="button" onClick={() => { const bridge = getBridge(); if (!bridge) return; if (key === 'overlay') void bridge.requestOverlayPermission().catch(() => {}); else if (key === 'notifications') void bridge.requestNotificationAccess().catch(() => {}); else if (key === 'microphone') void bridge.requestMicrophonePermission().catch(() => {}); else if (key === 'battery') void nativeOpenBatteryOptimizationSettings(); else if (key === 'tts') void bridge.openAppSettings().catch(() => {}); else if (key === 'background') void nativeOpenHonorBackgroundSettings(); }} className="mt-2 rounded-lg bg-amber-500/15 px-2.5 py-1.5 font-bold text-amber-800 dark:text-amber-200">Mở cài đặt sửa ngay</button>}</div>; })}
-          </div>
-          <div className="flex flex-wrap items-center justify-between gap-2"><p className="text-[11px] app-text-muted">Cache ước tính: {(temporaryCacheBytes / 1024).toFixed(1)} KB · Không xóa dữ liệu nghiệp vụ hoặc cấu hình.</p><button type="button" onClick={() => void clearTemporaryWebCache()} className="btn-glass-secondary min-h-[36px] px-3 text-xs font-bold"><Trash2 className="mr-1 inline h-3.5 w-3.5" />Dọn cache tạm</button></div>
-        </div>
-
-        {/* Raw notification intake: separates Android delivery/permission from parser results. */}
-        <div className="app-card p-5 space-y-3 border border-sky-400/50">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 className="text-base font-extrabold">Chẩn đoán nhận thông báo ngân hàng / Zalo</h2>
-              <p className="text-xs app-text-muted">Raw notification được lưu cục bộ tối đa 7 ngày / 100 bản ghi; nội dung không gửi lên máy chủ.</p>
-            </div>
-            <div className="flex gap-2">
-              <button type="button" onClick={() => void refreshNotificationIntakeDiagnostics()} disabled={notificationIntakeBusy} className="btn-glass-secondary min-h-[36px] px-3 text-xs font-bold">
-                <RefreshCw className={`mr-1 inline h-3.5 w-3.5 ${notificationIntakeBusy ? 'animate-spin' : ''}`} />Làm mới
-              </button>
-              <button type="button" disabled={!notificationIntakeDiag} onClick={async () => {
-                try {
-                  await navigator.clipboard.writeText(JSON.stringify(notificationIntakeDiag, null, 2));
-                  setNotificationIntakeCopyStatus('Đã sao chép log raw');
-                } catch { setNotificationIntakeCopyStatus('Không sao chép được'); }
-              }} className="btn-glass-secondary min-h-[36px] px-3 text-xs font-bold">
-                <Clipboard className="mr-1 inline h-3.5 w-3.5" />Sao chép log
-              </button>
-            </div>
-          </div>
-          {notificationIntakeCopyStatus && <p className="text-xs font-bold text-emerald-700 dark:text-emerald-300">{notificationIntakeCopyStatus}</p>}
-          {!notificationIntakeDiag ? <p className="rounded-xl bg-amber-500/10 p-3 text-xs app-text-muted">Chưa đọc được diagnostics native. Cần chạy trên bản Android đã cài và cấp quyền Notification Access.</p> : <>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-              {[
-                ['Quyền Notification Access', notificationIntakeDiag.notificationAccessGranted ? 'ĐÃ CẤP' : 'THIẾU QUYỀN'],
-                ['NotificationListenerService', notificationIntakeDiag.listenerStatus || 'CHƯA RÕ'],
-                ['Quyền POST_NOTIFICATIONS', notificationIntakeDiag.postNotificationsPermissionGranted === false ? 'THIẾU QUYỀN' : 'ĐÃ CẤP / KHÔNG CẦN'],
-                ['Thông báo hệ thống / kênh tiền cọc', notificationIntakeDiag.systemNotificationStatus === 'enabled' ? 'ĐANG BẬT' : (notificationIntakeDiag.systemNotificationStatus || 'CHƯA RÕ')],
-                ['Công tắc đọc thông báo', notificationIntakeDiag.readerEnabled ? 'ĐANG BẬT' : 'ĐANG TẮT'],
-                ['Raw gần nhất', notificationIntakeDiag.lastRawPackage || 'Chưa nhận được'],
-                ['Parser gần nhất', notificationIntakeDiag.lastParserOutcome || 'Chưa chạy'],
-                ['Gói parser gần nhất', notificationIntakeDiag.lastParserPackage || '—'],
-                ['Số tiền nhận diện gần nhất', notificationIntakeDiag.lastDepositAmount > 0 ? `${notificationIntakeDiag.lastDepositAmount.toLocaleString('vi-VN')}đ` : '—'],
-                ['Số raw lưu cục bộ', String(notificationIntakeDiag.rawNotifications?.length || 0)],
-              ].map(([label, value]) => <div key={label} className="rounded-xl border border-slate-300/60 bg-slate-500/5 p-3"><p className="app-text-muted">{label}</p><p className="mt-1 break-words font-extrabold">{value}</p></div>)}
-            </div>
-            <div className="max-h-64 space-y-2 overflow-y-auto">
-              {(notificationIntakeDiag.rawNotifications || []).slice(0, 5).map((raw, index) => <div key={`${String(raw.receivedAt || index)}-${String(raw.packageName || '')}`} className="rounded-xl border border-slate-300/60 p-3 text-xs">
-                <div className="flex flex-wrap justify-between gap-2"><strong>{String(raw.packageName || 'Không rõ package')} · profile {String(raw.profileId ?? '?')}</strong><span className="app-text-muted">{raw.receivedAt ? new Date(Number(raw.receivedAt)).toLocaleString('vi-VN') : ''}</span></div>
-                <p className="mt-1 font-bold">{String(raw.title || '(không có tiêu đề)')}</p>
-                <p className="mt-1 whitespace-pre-wrap break-words app-text-muted">{String(raw.bigText || raw.text || '(không có nội dung text)')}</p>
-                <p className="mt-1 text-[10px] font-bold text-sky-700 dark:text-sky-300">Parser: {String(raw.parserOutcome || 'raw_received_not_parsed')}</p>
-              </div>)}
-              {!notificationIntakeDiag.rawNotifications?.length && <p className="rounded-xl bg-slate-500/5 p-3 text-xs app-text-muted">Chưa có raw notification được ghi nhận. Kiểm tra quyền, kết nối service và thông báo thực tế trên điện thoại.</p>}
-            </div>
-          </>}
         </div>
 
         {/* Lịch sử lỗi & Chẩn đoán hệ thống */}
@@ -4321,7 +3655,7 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
       </div>
 
       {/* Row 3: Logo & Signature Trần Vĩ Lương + 5 Themes + Capacitor */}
-      <div id="system-appearance-settings-section" className="grid grid-cols-1 lg:grid-cols-2 gap-6 scroll-mt-36">
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <div className="app-card p-5 space-y-4">
           <div className="flex items-center gap-3">
             <Icon3D name="signature" size={48} />
@@ -4424,13 +3758,13 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
             <div className="flex items-center gap-3">
               <Icon3D name="palette" size={48} />
               <div>
-                <h2 className="text-base font-extrabold">Giao diện hiển thị (7 chế độ Kính Lỏng)</h2>
+                <h2 className="text-base font-extrabold">Giao diện hiển thị (5 chế độ Kính Lỏng)</h2>
                 <p className="text-xs app-text-muted">Chọn sắc độ thủy tinh theo ánh sáng môi trường</p>
               </div>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              {THEME_OPTIONS.map((t) => {
+              {themes.map((t) => {
                 const active = settings.theme === t.id;
                 return (
                   <button
@@ -4478,7 +3812,7 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
             <p className="text-[11px] app-text-muted flex items-center gap-2">
               <Icon3D name="shield" size={28} />
               <span>
-                Đã cấu hình AndroidManifest.xml, AiForegroundService, NotificationReaderService và hai TileService độc lập: OK Trợ lý AI / Đọc thông báo.
+                Đã cấu hình sẵn AndroidManifest.xml, NotificationReaderService, AiForegroundService, QuickAssistantTileService và ViLuongBridgePlugin.
               </span>
             </p>
             <div className="app-card-muted p-3.5 space-y-2.5">
@@ -4576,29 +3910,22 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
                       </button>
                       <button
                         type="button"
-                        onClick={() => {
+                        onClick={async () => {
                           const content = projectStructure?.files?.[activeStructureFile] || '';
                           if (!content) return;
-                          let url = '';
-                          const anchor = document.createElement('a');
-                          try {
-                            const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
-                            url = URL.createObjectURL(blob);
-                            anchor.href = url;
-                            anchor.download = activeStructureFile.split('/').pop() || 'file.txt';
-                            anchor.style.display = 'none';
-                            document.body.appendChild(anchor);
-                            anchor.click();
-                            dispatchActionTtsEvent('save', {
-                              entity: 'tệp cấu trúc',
-                              message: `Đã yêu cầu tải tệp ${activeStructureFile}`,
-                            });
-                          } catch (error) {
-                            setSyncMessage(error instanceof Error ? error.message : 'Không tải được tệp cấu trúc.');
-                          } finally {
-                            anchor.remove();
-                            if (url) window.setTimeout(() => URL.revokeObjectURL(url), 15_000);
-                          }
+                          const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+                          const url = URL.createObjectURL(blob);
+                          const a = document.createElement('a');
+                          a.href = url;
+                          a.download = activeStructureFile.split('/').pop() || 'file.txt';
+                          document.body.appendChild(a);
+                          a.click();
+                          a.remove();
+                          window.setTimeout(() => URL.revokeObjectURL(url), 2000);
+                          dispatchActionTtsEvent('save', {
+                            entity: 'tệp cấu trúc',
+                            message: `Đã tải tệp ${activeStructureFile}`,
+                          });
                         }}
                         className="btn-glass-secondary min-h-[30px] px-2.5 text-[11px] font-bold flex items-center gap-1 cursor-pointer"
                       >
@@ -4627,7 +3954,9 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
                       let blob: Blob | null = null;
                       let fileName = 'vi-luong-ai-business-complete.zip';
                       try {
-                        const metaResp = await withActionTimeout(() => fetch('/api/export/complete-meta', { cache: 'no-store' }), 15_000, 'Đọc thông tin ZIP dự án');
+                        const metaResp = await fetch('/api/export/complete-meta', {
+                          cache: 'no-store',
+                        });
                         if (metaResp.ok) {
                           const meta = (await metaResp.json()) as {
                             ok?: boolean;
@@ -4637,7 +3966,10 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
                           if (meta?.ok && meta.totalChunks && meta.totalChunks > 0) {
                             const parts: ArrayBuffer[] = [];
                             for (let i = 0; i < meta.totalChunks; i += 1) {
-                              const cResp = await withActionTimeout(() => fetch(`/api/export/complete-chunk?index=${i}`, { cache: 'no-store' }), 15_000, `Tải phần ZIP ${i + 1}`);
+                              const cResp = await fetch(
+                                `/api/export/complete-chunk?index=${i}`,
+                                { cache: 'no-store' }
+                              );
                               if (!cResp.ok) throw new Error(`Chunk ${i} HTTP ${cResp.status}`);
                               parts.push(await cResp.arrayBuffer());
                             }
@@ -4649,7 +3981,7 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
                         blob = null;
                       }
                       if (!blob) {
-                        const resp = await withActionTimeout(() => fetch('/api/export/source.zip'), 20_000, 'Tải ZIP mã nguồn');
+                        const resp = await fetch('/api/export/source.zip');
                         if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
                         blob = await resp.blob();
                         fileName = 'vi-luong-ai-business-source-only.zip';
@@ -4684,7 +4016,7 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
                   onClick={async () => {
                     setExportingStarterZip(true);
                     try {
-                      const resp = await withActionTimeout(() => fetch('/api/export/capacitor-starter.zip'), 20_000, 'Tải gói Capacitor');
+                      const resp = await fetch('/api/export/capacitor-starter.zip');
                       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
                       const blob = await resp.blob();
                       const url = URL.createObjectURL(blob);

@@ -29,7 +29,6 @@
 
     <!-- Contacts, Call, SMS & Installed Apps -->
     <uses-permission android:name="android.permission.READ_CONTACTS" />
-    <uses-permission android:name="android.permission.WRITE_CONTACTS" />
     <uses-permission android:name="android.permission.CALL_PHONE" />
     <uses-permission android:name="android.permission.SEND_SMS" />
     <uses-permission
@@ -221,7 +220,7 @@
             </intent-filter>
         </service>
 
-        <!-- Independent native mediaPlayback service. It owns direct audio streams and survives WebView/UI lifecycle changes. -->
+        <!-- Independent foreground service dedicated to native background music playback. -->
         <service
             android:name=".NativeMusicPlaybackService"
             android:enabled="true"
@@ -268,16 +267,15 @@
             </intent-filter>
         </service>
 
-        <!-- Vietnamese lunar date + live/cached weather home-screen widget (one provider, five glass styles) -->
+        <!-- Offline Vietnamese lunar + weather home-screen widget (one provider, five glass styles) -->
         <receiver
             android:name=".WeatherCalendarWidgetProvider"
-            android:label="@string/widget_weather_calendar_label"
             android:enabled="true"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
-            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_lunar_weather" />
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/weather_calendar_widget_info" />
         </receiver>
         <receiver
             android:name=".WidgetActionReceiver"
@@ -290,8 +288,6 @@
                 <action android:name="android.intent.action.TIMEZONE_CHANGED" />
                 <action android:name="com.viluong.ai.business.WIDGET_MIC" />
                 <action android:name="com.viluong.ai.business.WIDGET_NEXT_STYLE" />
-                <action android:name="com.viluong.ai.business.WIDGET_REFRESH_WEATHER" />
-                <action android:name="com.viluong.ai.business.WIDGET_PERIODIC_WEATHER" />
             </intent-filter>
         </receiver>
 

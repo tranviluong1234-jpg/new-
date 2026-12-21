@@ -12,12 +12,6 @@ import {
 
 export interface InstalledAppInfo {
   profileId?: string;
-  profileLabel?: string;
-  appKey?: string;
-  componentName?: string;
-  userHandleKey?: string;
-  notificationTag?: string;
-  lastSeenAt?: number;
   packageName: string;
   name: string;
   isSystem: boolean;
@@ -25,7 +19,6 @@ export interface InstalledAppInfo {
   selected: boolean;
   category: 'social' | 'bank' | 'system' | 'business' | 'delivery' | 'weather' | 'calendar' | 'alarm';
   iconBase64?: string;
-  fallbackIconBase64?: string;
 }
 
 export interface NativeNotificationEvent {
@@ -33,8 +26,6 @@ export interface NativeNotificationEvent {
   notifId?: number;
   postTime?: number;
   packageName: string;
-  profileId?: string;
-  notificationTag?: string;
   appName: string;
   sender: string;
   message: string;
@@ -179,38 +170,7 @@ export interface AdaptiveVoiceDiagnosticsSnapshot {
   error?: string;
 }
 
-export interface ContactsWritePermissionResult {
-  granted: boolean;
-  readGranted?: boolean;
-  writeGranted?: boolean;
-  permissionDenied?: boolean;
-  errorCode?: string;
-  error?: string;
-}
-
-export interface NativeContactUpsertResult {
-  ok: boolean;
-  action?: 'created' | 'updated';
-  permissionDenied?: boolean;
-  errorCode?: string;
-  error?: string;
-  warning?: string;
-  addressSaved?: boolean;
-  rawContactId?: number;
-}
-
-export interface NativeNetworkConnectivitySnapshot {
-  hasActiveNetwork: boolean;
-  hasInternetCapability: boolean;
-  validated: boolean;
-  captivePortal: boolean;
-  wifi: boolean;
-  cellular: boolean;
-  error?: string;
-}
-
 export interface ViLuongBridgePlugin {
-  getNetworkConnectivity?: () => Promise<NativeNetworkConnectivitySnapshot>;
   syncWeatherWidgetApiKey?: (options: { apiKey: string }) => Promise<{ ok: boolean }>;
   getWeatherWidgetStyle?: () => Promise<{ ok: boolean; style?: number }>;
   setWeatherWidgetStyle?: (options: { style: number }) => Promise<{ ok: boolean; style?: number; widgetCount?: number }>;
@@ -221,23 +181,13 @@ export interface ViLuongBridgePlugin {
   requestLocationPermission: () => Promise<{ granted: boolean; permanentlyDenied?: boolean }>;
   openAppSettings: () => Promise<{ opened: boolean }>;
   requestContactsAndSmsPermissions: () => Promise<{ granted: boolean }>;
-  requestContactsWritePermission?: () => Promise<ContactsWritePermissionResult>;
-  upsertBusinessContact?: (options: { name: string; phone: string; address: string; androidContactId?: string }) => Promise<NativeContactUpsertResult>;
-  pickContactPhone?: () => Promise<{
-    picked: boolean;
-    name?: string;
-    phone?: string;
-    cancelled?: boolean;
-    permissionDenied?: boolean;
-    error?: string;
-  }>;
   getPermissionStatuses: () => Promise<PermissionStatusesResult>;
   requestOverlayPermission: () => Promise<{ granted: boolean; opened?: boolean; usedFallback?: boolean }>;
   isOverlayPermissionGranted: () => Promise<{ granted: boolean }>;
   isBatteryOptimizationIgnored: () => Promise<{ ignored: boolean }>;
   isMicrophoneGranted: () => Promise<{ granted: boolean }>;
   requestMicrophonePermission: () => Promise<{ granted: boolean }>;
-  setMonitoredPackages: (options: { packages: string[]; profilePackages?: string[] }) => Promise<{ ok: boolean; count: number }>;
+  setMonitoredPackages: (options: { packages: string[] }) => Promise<{ ok: boolean; count: number }>;
   getInstalledApps: () => Promise<{ apps: InstalledAppInfo[]; profileCount?: number; profileScanNote?: string }>;
   requestIgnoreBatteryOptimization: () => Promise<{
     requested: boolean;
@@ -312,8 +262,6 @@ export interface ViLuongBridgePlugin {
     startIndex: number;
     volume: number;
   }) => Promise<{ ok: boolean; service?: string; error?: string }>;
-  canOpenYouTubeApp?: () => Promise<{ installed: boolean }>;
-  openYouTubeVideo?: (options: { videoId: string; positionSec?: number }) => Promise<{ ok: boolean; installed?: boolean; error?: string }>;
   controlNativeMusicPlayback?: (options: {
     action: 'play' | 'pause' | 'next' | 'previous' | 'stop' | 'seek' | 'volume';
     positionMs?: number;
@@ -424,7 +372,6 @@ export interface ViLuongBridgePlugin {
   testOfflineKws: () => Promise<OfflineKwsTestResult>;
   stopOfflineKwsTest: () => Promise<{ ok: boolean; stopping: boolean }>;
   setProactiveNotificationConfig: (options: { enabled: boolean; voiceEnabled: boolean; quietHoursEnabled: boolean; quietStartHour: number; quietEndHour: number }) => Promise<{ ok: boolean; enabled: boolean; voiceEnabled: boolean; quietHoursEnabled: boolean }>;
-  setWorkAssistantAudioState?: (options: { active: boolean }) => Promise<{ ok: boolean; active: boolean }>;
   getBluetoothStatus: () => Promise<{
     supported: boolean;
     enabled: boolean;
@@ -479,8 +426,7 @@ export interface ViLuongBridgePlugin {
     fileName: string;
     base64: string;
     mimeType?: string;
-    relativePath?: string;
-  }) => Promise<{ saved: boolean; path?: string; bytes?: number; cancelled?: boolean; error?: string }>;
+  }) => Promise<{ saved: boolean; path?: string; error?: string }>;
   downloadDirectMediaUrl: (options: { url: string; fileName: string }) => Promise<{ started: boolean; downloadId?: number; fileName?: string; error?: string }>;
   openAppNotificationDetails: () => Promise<{ opened: boolean }>;
   isGpsEnabled: () => Promise<{ enabled: boolean }>;
@@ -560,7 +506,6 @@ export interface ViLuongBridgePlugin {
       quality: number;
       networkRequired: boolean;
       isVietnamese: boolean;
-      isCantonese?: boolean;
     }>;
   }>;
   setNativeTtsVoiceConfig: (options: {
@@ -584,32 +529,7 @@ export interface ViLuongBridgePlugin {
       message: string;
       logLine: string;
       timestamp: number;
-      depositDetected?: boolean;
-      depositAmount?: number;
-      depositDedupKey?: string;
-      profileId?: number;
-      notificationTag?: string;
     }>;
-  }>;
-  getNotificationIntakeDiagnostics?: () => Promise<{
-    notificationAccessGranted: boolean;
-    listenerConnected: boolean;
-    readerEnabled: boolean;
-    permissionStatus: string;
-    postNotificationsPermissionGranted?: boolean;
-    systemNotificationsEnabled?: boolean;
-    depositChannelEnabled?: boolean;
-    systemNotificationStatus?: string;
-    listenerStatus: string;
-    lastServiceStateAgeMs?: number;
-    lastRawAt: number;
-    lastRawPackage: string;
-    lastParserAt: number;
-    lastParserPackage: string;
-    lastParserOutcome: string;
-    lastDepositAmount: number;
-    rawNotifications: Array<Record<string, unknown>>;
-    [key: string]: unknown;
   }>;
   speakNativeTts: (options: {
     text: string;
@@ -621,7 +541,6 @@ export interface ViLuongBridgePlugin {
     nativeVoiceName?: string;
     ttsEngine?: string;
     token?: string;
-    languageTag?: string;
   }) => Promise<{ spoken: boolean }>;
   stopNativeSpeech: () => Promise<{ stopped: boolean }>;
   stopNotificationSpeechOnly: () => Promise<{ stopped: boolean }>;
@@ -663,7 +582,7 @@ export interface ViLuongBridgePlugin {
     videoId?: string;
     query?: string;
     url?: string;
-  }) => Promise<{ opened: boolean; method?: string }>;
+  }) => Promise<{ opened: boolean; method?: string; pendingUnlock?: boolean }>;
   isDefaultAssistant: () => Promise<DefaultAssistantStatus>;
   requestDefaultAssistantRole: () => Promise<{
     isDefault: boolean;
@@ -1036,35 +955,6 @@ export async function nativeLookupContactPhone(
     return await ViLuongBridge.lookupContactPhone({ query, fallbackPhone });
   } catch {
     return null;
-  }
-}
-
-export async function nativePickContactPhone(): Promise<{
-  picked: boolean;
-  name: string;
-  phone: string;
-  cancelled?: boolean;
-  permissionDenied?: boolean;
-  error?: string;
-} | null> {
-  if (!isNativeAndroid() || !ViLuongBridge?.pickContactPhone) return null;
-  try {
-    const result = await ViLuongBridge.pickContactPhone();
-    return {
-      picked: Boolean(result.picked),
-      name: (result.name || '').trim(),
-      phone: (result.phone || '').replace(/[^\d+]/g, ''),
-      cancelled: Boolean(result.cancelled),
-      permissionDenied: Boolean(result.permissionDenied),
-      error: result.error || '',
-    };
-  } catch (error) {
-    return {
-      picked: false,
-      name: '',
-      phone: '',
-      error: error instanceof Error ? error.message : 'Không mở được danh bạ thiết bị.',
-    };
   }
 }
 
@@ -1722,15 +1612,6 @@ export async function nativeGetRecentNativeNotifications() {
   }
 }
 
-export async function nativeGetNotificationIntakeDiagnostics() {
-  if (!ViLuongBridge?.getNotificationIntakeDiagnostics) return null;
-  try {
-    return await ViLuongBridge.getNotificationIntakeDiagnostics();
-  } catch {
-    return null;
-  }
-}
-
 export async function nativeSpeakNativeTts(
   text: string,
   interrupt = true,
@@ -1742,7 +1623,6 @@ export async function nativeSpeakNativeTts(
     nativeVoiceName?: string;
     ttsEngine?: string;
     token?: string;
-    languageTag?: string;
   }
 ): Promise<boolean> {
   if (!ViLuongBridge?.speakNativeTts) return false;
@@ -1757,7 +1637,6 @@ export async function nativeSpeakNativeTts(
       nativeVoiceName: options?.nativeVoiceName,
       ttsEngine: options?.ttsEngine,
       token: options?.token,
-      languageTag: options?.languageTag || 'vi-VN',
     });
     return Boolean(res?.spoken);
   } catch {
@@ -1866,21 +1745,6 @@ export function nativeAcknowledgeVoiceCommand(sessionId: number): void {
 export function nativeDismissFloatingBubble(sessionId?: number): void {
   if (!isNativeAndroid() || !ViLuongBridge?.dismissFloatingBubble) return;
   void ViLuongBridge.dismissFloatingBubble(sessionId != null ? { sessionId } : {}).catch(() => {});
-}
-
-export async function nativeSetWorkAssistantAudioState(active: boolean): Promise<boolean> {
-  if (!isNativeAndroid()) return true;
-  if (!ViLuongBridge?.setWorkAssistantAudioState) {
-    console.warn('[WORK_ASSISTANT_AUDIO_STATE] Native bridge method unavailable');
-    return false;
-  }
-  try {
-    const result = await ViLuongBridge.setWorkAssistantAudioState({ active });
-    return Boolean(result?.ok && result.active === active);
-  } catch (error) {
-    console.warn('[WORK_ASSISTANT_AUDIO_STATE] Native sync failed', error);
-    return false;
-  }
 }
 
 export async function nativeStopNotificationSpeechOnly(): Promise<void> {
@@ -2104,15 +1968,15 @@ export async function nativeOpenYouTubeMedia(options: {
   videoId?: string;
   query?: string;
   url?: string;
-}): Promise<boolean> {
+}): Promise<{ opened: boolean; pendingUnlock: boolean }> {
   if (!isNativeAndroid() || !ViLuongBridge?.openYouTubeMedia) {
-    return false;
+    return { opened: false, pendingUnlock: false };
   }
   try {
     const res = await ViLuongBridge.openYouTubeMedia(options);
-    return Boolean(res?.opened);
+    return { opened: Boolean(res?.opened), pendingUnlock: Boolean(res?.pendingUnlock) };
   } catch {
-    return false;
+    return { opened: false, pendingUnlock: false };
   }
 }
 
@@ -2248,27 +2112,6 @@ export interface NativeMusicPlaybackSnapshot {
   queueJson?: string;
   byUser?: boolean;
   error?: string;
-}
-
-
-export async function canOpenYouTubeApp(): Promise<boolean> {
-  if (!isNativeAndroid() || !ViLuongBridge?.canOpenYouTubeApp) return false;
-  try {
-    const result = await ViLuongBridge.canOpenYouTubeApp();
-    return Boolean(result?.installed);
-  } catch {
-    return false;
-  }
-}
-
-export async function openYouTubeVideoInApp(options: { videoId: string; positionSec?: number }): Promise<boolean> {
-  if (!isNativeAndroid() || !ViLuongBridge?.openYouTubeVideo) return false;
-  try {
-    const result = await ViLuongBridge.openYouTubeVideo(options);
-    return Boolean(result?.ok);
-  } catch {
-    return false;
-  }
 }
 
 export async function nativeStartMusicPlayback(options: {
@@ -2413,7 +2256,6 @@ export async function nativeSaveBinaryFileToDevice(options: {
   fileName: string;
   base64: string;
   mimeType?: string;
-  relativePath?: string;
 }) {
   if (!isNativeAndroid() || !ViLuongBridge?.saveBinaryFileToDevice) {
     return { saved: false, error: 'Chưa kết nối cầu nối lưu file Android.' };
@@ -2423,7 +2265,6 @@ export async function nativeSaveBinaryFileToDevice(options: {
   } catch (err) {
     return {
       saved: false,
-      cancelled: false,
       error: err instanceof Error ? err.message : 'Không thể lưu file vào máy.',
     };
   }
@@ -2548,31 +2389,3 @@ export function addAssistantBackgroundStateListener(
 }
 
 
-
-
-export async function nativeRequestContactsWritePermission(): Promise<ContactsWritePermissionResult> {
-  if (!isNativeAndroid() || !ViLuongBridge?.requestContactsWritePermission) {
-    return { granted: false, permissionDenied: true, errorCode: 'NATIVE_BRIDGE_UNAVAILABLE', error: 'Không tìm thấy cầu nối Android để xin quyền đọc/ghi danh bạ.' };
-  }
-  try {
-    return await ViLuongBridge.requestContactsWritePermission();
-  } catch (error) {
-    return { granted: false, permissionDenied: true, errorCode: 'PERMISSION_REQUEST_FAILED', error: error instanceof Error ? error.message : 'Không mở được yêu cầu quyền danh bạ.' };
-  }
-}
-
-export async function nativeUpsertBusinessContact(contact: { name: string; phone: string; address: string; androidContactId?: string }): Promise<NativeContactUpsertResult> {
-  if (!isNativeAndroid() || !ViLuongBridge?.upsertBusinessContact) {
-    return { ok: false, errorCode: 'NATIVE_BRIDGE_UNAVAILABLE', error: 'Không tìm thấy cầu nối Android để ghi danh bạ.' };
-  }
-  try {
-    return await ViLuongBridge.upsertBusinessContact({
-      name: contact.name.trim(),
-      phone: contact.phone.replace(/[^\d+]/g, ''),
-      address: contact.address.trim(),
-      androidContactId: contact.androidContactId,
-    });
-  } catch (error) {
-    return { ok: false, errorCode: 'NATIVE_BRIDGE_CALL_FAILED', error: error instanceof Error ? error.message : 'Không gọi được chức năng đồng bộ danh bạ.' };
-  }
-}

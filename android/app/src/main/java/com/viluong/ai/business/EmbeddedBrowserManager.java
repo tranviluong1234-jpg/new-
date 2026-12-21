@@ -2,22 +2,17 @@ package com.viluong.ai.business;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
-import android.app.AlertDialog;
-import android.app.DownloadManager;
 import android.content.Intent;
-import android.content.Context;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.net.Uri;
 import android.net.http.SslError;
 import android.os.Build;
-import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.view.View;
-import android.view.ContextMenu;
 import android.view.ViewGroup;
 import android.view.MotionEvent;
 import android.webkit.CookieManager;
@@ -31,10 +26,6 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
-import android.view.Window;
-import androidx.core.view.WindowCompat;
-import androidx.core.view.WindowInsetsCompat;
-import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.JSObject;
 import java.lang.ref.WeakReference;
 import java.util.Arrays;
@@ -103,12 +94,7 @@ public final class EmbeddedBrowserManager {
     private long lastScrollEventAt = 0L;
     private float tabSwipeStartX = 0f;
     private float tabSwipeStartY = 0f;
-    private float tabSwipeLastX = 0f;
-    private long tabSwipeLastAtMs = 0L;
-    private float tabSwipePeakVelocity = 0f;
     private boolean tabSwipeTracking = false;
-    private boolean tabSwipeAxisDecided = false;
-    private boolean tabSwipeAxisLocked = false;
     private boolean tabSwipeDispatched = false;
 
     private EmbeddedBrowserManager() {
@@ -249,63 +235,25 @@ public final class EmbeddedBrowserManager {
             @Override
             public boolean dispatchTouchEvent(MotionEvent event) {
                 final int action = event.getActionMasked();
-                final long now = SystemClock.uptimeMillis();
                 if (action == MotionEvent.ACTION_DOWN) {
                     tabSwipeStartX = event.getX();
                     tabSwipeStartY = event.getY();
-                    tabSwipeLastX = tabSwipeStartX;
-                    tabSwipeLastAtMs = now;
-                    tabSwipePeakVelocity = 0f;
                     tabSwipeTracking = true;
-                    tabSwipeAxisDecided = false;
-                    tabSwipeAxisLocked = false;
                     tabSwipeDispatched = false;
-                    // Do not asynchronously reset the page's touch target here.
-                    // The document capture-phase touchstart handler records the real target;
-                    // a queued evaluateJavascript reset could otherwise run after it and
-                    // incorrectly block every otherwise-valid swipe.
-                } else if (action == MotionEvent.ACTION_MOVE && tabSwipeTracking && !tabSwipeDispatched) {
-                    final float dx = event.getX() - tabSwipeStartX;
-                    final float dy = event.getY() - tabSwipeStartY;
-                    if (!tabSwipeAxisDecided
-                        && Math.max(Math.abs(dx), Math.abs(dy)) >= 8f * getResources().getDisplayMetrics().density) {
-                        final float absDx = Math.abs(dx);
-                        final float absDy = Math.abs(dy);
-                        // Do not lock an ambiguous diagonal movement. Wait until one
-                        // axis clearly wins so a slightly diagonal finger start cannot
-                        // permanently disable a later horizontal tab swipe.
-                        if (absDx >= 7f * getResources().getDisplayMetrics().density && absDx > absDy * 1.18f) {
-                            tabSwipeAxisDecided = true;
-                            tabSwipeAxisLocked = true;
-                        } else if (absDy >= 18f * getResources().getDisplayMetrics().density && absDy > absDx * 1.55f) {
-                            tabSwipeAxisDecided = true;
-                            tabSwipeAxisLocked = false;
-                        }
-                    }
-                    if (tabSwipeAxisLocked) {
-                        final float segmentVelocity = Math.abs(event.getX() - tabSwipeLastX)
-                            / Math.max(1L, now - tabSwipeLastAtMs);
-                        tabSwipePeakVelocity = Math.max(tabSwipePeakVelocity, segmentVelocity);
-                    }
-                    tabSwipeLastX = event.getX();
-                    tabSwipeLastAtMs = now;
+                    // Reset before the page receives ACTION_DOWN. Top-document touchstart may re-enable;
+                    // touches originating inside cross-origin iframes remain blocked by default.
+                    evaluateJavascript("window.__vlTabSwipeAllowed=false", null);
                 } else if (action == MotionEvent.ACTION_UP && tabSwipeTracking && !tabSwipeDispatched) {
                     final float dx = event.getX() - tabSwipeStartX;
                     final float dy = event.getY() - tabSwipeStartY;
-                    final float finalVelocity = Math.abs(event.getX() - tabSwipeLastX)
-                        / Math.max(1L, now - tabSwipeLastAtMs);
-                    final float velocity = Math.max(tabSwipePeakVelocity, finalVelocity);
                     final int width = Math.max(1, getWidth());
                     final float density = getResources().getDisplayMetrics().density;
-                    final float edgeGuard = 14f * density;
-                    final float distanceThreshold = width * 0.16f;
-                    if (tabSwipeAxisLocked
-                        && Math.abs(dx) >= 7f * density
-                        && (Math.abs(dx) >= distanceThreshold || velocity > 0.24f)
-                        && Math.abs(dx) > Math.abs(dy) * 1.18f
+                    final float edgeGuard = 24f * density;
+                    if (Math.abs(dx) >= 72f * density && Math.abs(dx) > Math.abs(dy) * 1.35f
                         && tabSwipeStartX > edgeGuard && tabSwipeStartX < width - edgeGuard) {
-                        final String swipeCheck = "window.__vlCanSwipeTabs ? window.__vlCanSwipeTabs(" + dx + ") : false";
-                        evaluateJavascript(swipeCheck, value -> {
+                        // Do not steal gestures from horizontally scrollable website content.
+                        // The page-level capture listener marks whether the touch began on such content.
+                        evaluateJavascript("window.__vlTabSwipeAllowed === true", value -> {
                             if (Boolean.TRUE.toString().equals(value)) {
                                 JSObject payload = new JSObject();
                                 payload.put("event", "tab_swipe");
@@ -316,18 +264,12 @@ public final class EmbeddedBrowserManager {
                         });
                         tabSwipeDispatched = true;
                     }
-                    tabSwipeTracking = false;
                 } else if (action == MotionEvent.ACTION_CANCEL) {
                     tabSwipeTracking = false;
-                    tabSwipeAxisDecided = false;
-                    tabSwipeAxisLocked = false;
                     tabSwipeDispatched = false;
                 }
-                if (action == MotionEvent.ACTION_UP) {
-                    tabSwipeTracking = false;
-                    tabSwipeAxisDecided = false;
-                    tabSwipeAxisLocked = false;
-                }
+                if (action == MotionEvent.ACTION_UP) tabSwipeTracking = false;
+                // Always let WebView receive the original stream: scrolling, links, forms and taps remain native.
                 return super.dispatchTouchEvent(event);
             }
 
@@ -424,8 +366,6 @@ public final class EmbeddedBrowserManager {
                 }
                 customView = view;
                 customViewCallback = callback;
-                FloatingBubbleService.setHiddenForMediaFullscreen(true);
-                setImmersiveVideoUi(act, true);
                 FrameLayout container = new FrameLayout(act);
                 container.setBackgroundColor(Color.BLACK);
                 container.setClickable(true);
@@ -555,7 +495,7 @@ public final class EmbeddedBrowserManager {
                         inferPackageHint(url)
                     );
                 }
-                view.evaluateJavascript("(function(){if(window.__vlTabSwipeHooked)return;window.__vlTabSwipeHooked=true;window.__vlTabSwipeTarget=null;window.__vlTabSwipeBlocked=true;window.__vlTabSwipeStartX=0;window.__vlTabSwipeStartY=0;window.__vlTabSwipeMoved=false;window.__vlCanSwipeTabs=function(dx){if(window.__vlTabSwipeBlocked||!window.__vlTabSwipeTarget)return false;var n=window.__vlTabSwipeTarget;while(n&&n!==document.documentElement){var st=window.getComputedStyle(n);if((st.overflowX==='auto'||st.overflowX==='scroll')&&n.scrollWidth>n.clientWidth+4)return false;n=n.parentElement;}return true;};document.addEventListener('touchstart',function(e){var t=e.touches&&e.touches[0];if(!t)return;var n=e.target;var blocked=!!(n&&n.closest&&n.closest('input,textarea,select,[type=range],[role=slider],[role=scrollbar],[contenteditable=true],video,audio,iframe,.carousel,[data-carousel],[data-no-tab-swipe=true],[data-horizontal-scroll=true]'));var p=n;while(!blocked&&p&&p!==document.documentElement){var st=window.getComputedStyle(p);if((st.overflowX==='auto'||st.overflowX==='scroll')&&p.scrollWidth>p.clientWidth+4)blocked=true;p=p.parentElement;}window.__vlTabSwipeTarget=e.target;window.__vlTabSwipeBlocked=blocked;window.__vlTabSwipeStartX=t.clientX;window.__vlTabSwipeStartY=t.clientY;window.__vlTabSwipeMoved=false;},true);document.addEventListener('touchmove',function(e){if(window.__vlTabSwipeBlocked||!window.__vlTabSwipeTarget||!e.touches||!e.touches[0])return;var t=e.touches[0];var dx=t.clientX-window.__vlTabSwipeStartX;var dy=t.clientY-window.__vlTabSwipeStartY;if(Math.abs(dx)>=10&&Math.abs(dx)>Math.abs(dy)*1.25&&window.__vlCanSwipeTabs(dx)){window.__vlTabSwipeMoved=true;if(e.cancelable)e.preventDefault();e.stopPropagation();}}, {capture:true,passive:false});document.addEventListener('touchend',function(){setTimeout(function(){window.__vlTabSwipeTarget=null;window.__vlTabSwipeBlocked=true;window.__vlTabSwipeMoved=false;},350);},true);document.addEventListener('touchcancel',function(){window.__vlTabSwipeTarget=null;window.__vlTabSwipeBlocked=true;window.__vlTabSwipeMoved=false;},true);})();", null);
+                view.evaluateJavascript("(function(){if(window.__vlTabSwipeHooked)return;window.__vlTabSwipeHooked=true;window.__vlTabSwipeAllowed=false;document.addEventListener('touchstart',function(e){var n=e.target;var blocked=!!(n&&n.closest&&n.closest('a,button,input,textarea,select,[role=button],[role=slider],[contenteditable=true],video,audio,iframe'));while(!blocked&&n&&n!==document.documentElement){var st=window.getComputedStyle(n);if((st.overflowX==='auto'||st.overflowX==='scroll')&&n.scrollWidth>n.clientWidth+4){blocked=true;break;}n=n.parentElement;}window.__vlTabSwipeAllowed=!blocked;},true);document.addEventListener('touchend',function(){setTimeout(function(){window.__vlTabSwipeAllowed=false;},350);},true);})();", null);
                 emitEvent("finished", url, currentTitle, 100, 0, null, null);
             }
 
@@ -646,69 +586,8 @@ public final class EmbeddedBrowserManager {
             contentRoot.addView(wv);
         }
 
-        wv.setOnCreateContextMenuListener(this::onCreateContextMenu);
         this.webView = wv;
         return wv;
-    }
-
-    private void onCreateContextMenu(ContextMenu menu, View view, ContextMenu.ContextMenuInfo menuInfo) {
-        if (!(view instanceof WebView)) return;
-        WebView target = (WebView) view;
-        WebView.HitTestResult hit = target.getHitTestResult();
-        if (hit == null) return;
-        String mediaUrl = hit.getExtra();
-        if (mediaUrl == null || !isDirectDownloadableMedia(mediaUrl)) return;
-        menu.setHeaderTitle("Tệp media");
-        menu.add("Tải về thiết bị").setOnMenuItemClickListener(item -> {
-            enqueueDirectMediaDownload(target, mediaUrl);
-            return true;
-        });
-    }
-
-    private boolean isDirectDownloadableMedia(String rawUrl) {
-        try {
-            Uri uri = Uri.parse(rawUrl);
-            String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
-            String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT);
-            String path = uri.getPath() == null ? "" : uri.getPath().toLowerCase(Locale.ROOT);
-            String full = rawUrl.toLowerCase(Locale.ROOT);
-            if (!("https".equals(scheme) || "http".equals(scheme))) return false;
-            if (host.contains("youtube.com") || host.contains("youtu.be") || host.contains("googlevideo.com")) return false;
-            if (full.contains("widevine") || full.contains("playready") || full.contains("fairplay") || full.contains("drm") || full.contains("/license")) return false;
-            return path.matches(".*\\.(mp4|webm|mov|mp3|m4a|aac|wav|ogg|jpg|jpeg|png|webp|gif|avif)$");
-        } catch (Throwable ignored) { return false; }
-    }
-
-    private void enqueueDirectMediaDownload(WebView source, String rawUrl) {
-        Activity activity = activityRef.get();
-        if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
-        try {
-            DownloadManager manager = (DownloadManager) activity.getSystemService(Context.DOWNLOAD_SERVICE);
-            if (manager == null) throw new IllegalStateException("Android DownloadManager không khả dụng.");
-            Uri uri = Uri.parse(rawUrl);
-            String path = uri.getPath() == null ? "media" : uri.getPath();
-            String name = path.substring(path.lastIndexOf('/') + 1);
-            if (name.isEmpty()) name = "media-download";
-            name = name.replaceAll("[^A-Za-z0-9._-]", "_");
-            DownloadManager.Request request = new DownloadManager.Request(uri);
-            request.setTitle(name);
-            request.setDescription("Đang tải media về Download/ViLuongAI");
-            request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
-            request.setAllowedOverMetered(true);
-            request.setAllowedOverRoaming(false);
-            String cookie = CookieManager.getInstance().getCookie(rawUrl);
-            if (cookie != null && !cookie.isEmpty()) request.addRequestHeader("Cookie", cookie);
-            String ua = source.getSettings().getUserAgentString();
-            if (ua != null && !ua.isEmpty()) request.addRequestHeader("User-Agent", ua);
-            if (source.getUrl() != null) request.addRequestHeader("Referer", source.getUrl());
-            request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, "ViLuongAI/" + name);
-            manager.enqueue(request);
-            android.widget.Toast.makeText(activity, "Đã bắt đầu tải: " + name, android.widget.Toast.LENGTH_SHORT).show();
-        } catch (Throwable error) {
-            new AlertDialog.Builder(activity)
-                .setMessage("Không thể tải tệp trực tiếp: " + (error.getMessage() == null ? "Lỗi không xác định" : error.getMessage()))
-                .setPositiveButton("Đóng", null).show();
-        }
     }
 
     private void applyBoundsInternal(int x, int y, int width, int height) {
@@ -733,23 +612,6 @@ public final class EmbeddedBrowserManager {
         }
     }
 
-    private void setImmersiveVideoUi(Activity activity, boolean immersive) {
-        try {
-            Window window = activity.getWindow();
-            if (window == null) return;
-            WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(window, window.getDecorView());
-            if (controller == null) return;
-            if (immersive) {
-                controller.hide(WindowInsetsCompat.Type.statusBars() | WindowInsetsCompat.Type.navigationBars());
-                controller.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
-            } else {
-                controller.show(WindowInsetsCompat.Type.statusBars() | WindowInsetsCompat.Type.navigationBars());
-            }
-        } catch (Throwable error) {
-            android.util.Log.w("ViLuongWebView", "Could not update immersive video system UI", error);
-        }
-    }
-
     private void exitCustomViewInternal() {
         try {
             if (fullscreenContainer != null) {
@@ -771,11 +633,6 @@ public final class EmbeddedBrowserManager {
         }
         customViewCallback = null;
         customView = null;
-        Activity activity = activityRef.get();
-        FloatingBubbleService.setHiddenForMediaFullscreen(false);
-        if (activity != null && !activity.isFinishing() && !activity.isDestroyed()) {
-            setImmersiveVideoUi(activity, false);
-        }
         if (webView != null) {
             if (isVisible && boundWidth >= 40 && boundHeight >= 40) {
                 webView.setVisibility(View.VISIBLE);

@@ -31,8 +31,6 @@ import {
   Order,
 } from '../types/app';
 import { dispatchActionTtsEvent } from '../utils/tts';
-import { registerBackModalHandler } from '../utils/backNavigation';
-import { withActionTimeout } from '../utils/asyncActionGuard';
 import { Icon3D } from './Icon3D';
 import { LiquidToggle } from './LiquidControls';
 
@@ -51,9 +49,6 @@ interface GoogleDriveSyncPanelProps {
   onRunSmartBackupNow?: () => Promise<void>;
   onOpenRestoreModal?: (step: 'ask_restore' | 'phone_picker') => void;
 }
-
-const withDriveTimeout = <T,>(promise: Promise<T>, timeoutMs = 15_000, label = 'Google Drive'): Promise<T> =>
-  withActionTimeout(promise, timeoutMs, label);
 
 type ConfirmAction =
   | {
@@ -101,15 +96,6 @@ export const GoogleDriveSyncPanel: React.FC<GoogleDriveSyncPanelProps> = ({
   const [confirmModal, setConfirmModal] = useState<ConfirmAction | null>(null);
 
   useEffect(() => {
-    if (!showFilesModal && !confirmModal) return;
-    return registerBackModalHandler('google-drive-panel-modal', () => {
-      if (confirmModal) { setConfirmModal(null); return true; }
-      if (showFilesModal) { setShowFilesModal(false); return true; }
-      return false;
-    });
-  }, [showFilesModal, confirmModal]);
-
-  useEffect(() => {
     const unsub = initGoogleAuth(
       (profile, token) => {
         setGoogleUser(profile);
@@ -131,7 +117,7 @@ export const GoogleDriveSyncPanel: React.FC<GoogleDriveSyncPanelProps> = ({
     setLoadingList(true);
     setStatusMessage(null);
     try {
-      const res = await withDriveTimeout(listDriveBackups(targetFolder), 15_000, 'Tải danh sách Google Drive');
+      const res = await listDriveBackups(targetFolder);
       setFiles(res.files);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Lỗi tải danh sách file Google Drive';
@@ -149,7 +135,7 @@ export const GoogleDriveSyncPanel: React.FC<GoogleDriveSyncPanelProps> = ({
     setSigningIn(true);
     setStatusMessage(null);
     try {
-      const res = await withDriveTimeout(googleSignIn(), 60_000, 'Đăng nhập Google');
+      const res = await googleSignIn();
       setGoogleUser(res.user);
       setSavedProfile(res.profile);
       const hasDriveToken = Boolean(res.accessToken || getGoogleAccessToken());
@@ -175,27 +161,23 @@ export const GoogleDriveSyncPanel: React.FC<GoogleDriveSyncPanelProps> = ({
   };
 
   const handleSignOut = async () => {
-    try {
-      await withDriveTimeout(googleSignOut(), 10_000, 'Đăng xuất Google');
-      setGoogleUser(null);
-      setSavedProfile(null);
-      setNeedsAuth(true);
-      setFiles([]);
-      onSignedOutProfile?.();
-      setStatusMessage({ kind: 'ok', text: 'Đã ngắt kết nối Google Drive.' });
-    } catch (error) {
-      setStatusMessage({ kind: 'err', text: error instanceof Error ? error.message : 'Không đăng xuất được Google Drive.' });
-    }
+    await googleSignOut();
+    setGoogleUser(null);
+    setSavedProfile(null);
+    setNeedsAuth(true);
+    setFiles([]);
+    onSignedOutProfile?.();
+    setStatusMessage({ kind: 'ok', text: 'Đã ngắt kết nối Google Drive.' });
   };
 
   const handleUploadNew = async () => {
     setBusyAction('upload');
     setStatusMessage(null);
     try {
-      const result = await withDriveTimeout(uploadBackupToDrive({
+      const result = await uploadBackupToDrive({
         folderName,
         format: uploadFormat,
-      }), 25_000, 'Tải backup lên Google Drive');
+      });
       setStatusMessage({
         kind: 'ok',
         text: `Đã tải lên "${result.file.name}" vào thư mục "${result.folderName}" trên Google Drive.`,
@@ -218,7 +200,7 @@ export const GoogleDriveSyncPanel: React.FC<GoogleDriveSyncPanelProps> = ({
     setBusyAction(`prep-${file.id}`);
     setStatusMessage(null);
     try {
-      const preview = await withDriveTimeout(fetchDriveBackupPayload(file.id), 18_000, 'Đọc file backup Drive');
+      const preview = await fetchDriveBackupPayload(file.id);
       setConfirmModal({ type: 'restore', file, preview });
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Không đọc được file sao lưu';
@@ -245,11 +227,11 @@ export const GoogleDriveSyncPanel: React.FC<GoogleDriveSyncPanelProps> = ({
           text: `Đã khôi phục thành công từ "${action.file.name}" (${applied.orders.length} đơn, ${applied.customers.length} khách, ${applied.inventory.length} máy).`,
         });
       } else if (action.type === 'overwrite') {
-        const res = await withDriveTimeout(uploadBackupToDrive({
+        const res = await uploadBackupToDrive({
           folderName,
           format: action.format,
           overwriteFileId: action.file.id,
-        }), 25_000, 'Ghi đè backup Google Drive');
+        });
         setStatusMessage({
           kind: 'ok',
           text: `Đã cập nhật đè file "${res.file.name}" trên Google Drive.`,
@@ -260,7 +242,7 @@ export const GoogleDriveSyncPanel: React.FC<GoogleDriveSyncPanelProps> = ({
         });
         await refreshFiles(folderName);
       } else if (action.type === 'delete') {
-        await withDriveTimeout(deleteDriveBackup(action.file.id), 15_000, 'Xóa backup Google Drive');
+        await deleteDriveBackup(action.file.id);
         setStatusMessage({
           kind: 'ok',
           text: `Đã xóa file "${action.file.name}" khỏi Google Drive.`,
@@ -355,14 +337,12 @@ export const GoogleDriveSyncPanel: React.FC<GoogleDriveSyncPanelProps> = ({
               setBusyAction('smart-backup');
               try {
                 if (onRunSmartBackupNow) {
-                  await withDriveTimeout(onRunSmartBackupNow(), 25_000, 'Sao lưu tự động');
+                  await onRunSmartBackupNow();
                 }
                 setLocalFiles(getLocalBackupFiles());
                 if (getGoogleAccessToken()) {
                   await refreshFiles(folderName);
                 }
-              } catch (error) {
-                setStatusMessage({ kind: 'err', text: error instanceof Error ? error.message : 'Sao lưu thất bại.' });
               } finally {
                 setBusyAction(null);
               }
@@ -407,16 +387,10 @@ export const GoogleDriveSyncPanel: React.FC<GoogleDriveSyncPanelProps> = ({
       <div className="flex flex-wrap items-center gap-2.5">
         <button
           type="button"
-          onClick={async () => {
-            setBusyAction('export-json');
-            setStatusMessage(null);
-            try {
-              const { fileName } = await downloadLocalExport('json');
-              setStatusMessage({ kind: 'ok', text: `Đã lưu file ${fileName} vào thiết bị.` });
-              onSpeakText('Đã xuất file JSON về thiết bị');
-            } catch (error) {
-              setStatusMessage({ kind: 'err', text: error instanceof Error ? error.message : 'Xuất JSON thất bại.' });
-            } finally { setBusyAction(null); }
+          onClick={() => {
+            const { fileName } = downloadLocalExport('json');
+            setStatusMessage({ kind: 'ok', text: `Đã xuất file ${fileName} về thiết bị.` });
+            onSpeakText('Đã xuất file JSON về thiết bị');
           }}
           className="btn-glass-secondary min-h-[44px] px-4 text-xs font-bold flex items-center gap-2 cursor-pointer"
         >
@@ -425,16 +399,10 @@ export const GoogleDriveSyncPanel: React.FC<GoogleDriveSyncPanelProps> = ({
         </button>
         <button
           type="button"
-          onClick={async () => {
-            setBusyAction('export-csv');
-            setStatusMessage(null);
-            try {
-              const { fileName } = await downloadLocalExport('csv');
-              setStatusMessage({ kind: 'ok', text: `Đã lưu file ${fileName} vào thiết bị.` });
-              onSpeakText('Đã xuất bảng tính CSV về thiết bị');
-            } catch (error) {
-              setStatusMessage({ kind: 'err', text: error instanceof Error ? error.message : 'Xuất CSV thất bại.' });
-            } finally { setBusyAction(null); }
+          onClick={() => {
+            const { fileName } = downloadLocalExport('csv');
+            setStatusMessage({ kind: 'ok', text: `Đã xuất file ${fileName} về thiết bị.` });
+            onSpeakText('Đã xuất bảng tính CSV về thiết bị');
           }}
           className="btn-glass-secondary min-h-[44px] px-4 text-xs font-bold flex items-center gap-2 cursor-pointer"
         >
@@ -689,8 +657,8 @@ export const GoogleDriveSyncPanel: React.FC<GoogleDriveSyncPanelProps> = ({
 
       {/* Part 4: Backup Files Viewer Modal (/Download/ViLuongBUSINESS/Backup/ & Drive) */}
       {showFilesModal && (
-        <div className="fixed inset-0 z-[2147483000] pointer-events-auto bg-slate-900/50 backdrop-blur-md flex items-center justify-center p-4" onClick={(event) => { if (event.target === event.currentTarget) setShowFilesModal(false); }} onKeyDown={(event) => { if (event.key === 'Escape') setShowFilesModal(false); }}>
-          <div role="dialog" aria-modal="true" aria-label="Danh sách file sao lưu" className="app-card pointer-events-auto relative z-[1] max-w-lg w-full p-5 space-y-4 shadow-2xl max-h-[85vh] flex flex-col">
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-md flex items-center justify-center p-4">
+          <div className="app-card max-w-lg w-full p-5 space-y-4 shadow-2xl max-h-[85vh] flex flex-col">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2.5 min-w-0">
                 <Icon3D name="drive" size={36} />
@@ -705,9 +673,8 @@ export const GoogleDriveSyncPanel: React.FC<GoogleDriveSyncPanelProps> = ({
               </div>
               <button
                 type="button"
-                onClick={(event) => { event.preventDefault(); event.stopPropagation(); setShowFilesModal(false); }}
-                aria-label="Đóng danh sách file sao lưu"
-                className="btn-glass-secondary pointer-events-auto touch-manipulation px-3 py-1.5 text-xs font-bold cursor-pointer shrink-0 relative z-[2]"
+                onClick={() => setShowFilesModal(false)}
+                className="btn-glass-secondary px-3 py-1.5 text-xs font-bold cursor-pointer shrink-0"
               >
                 Đóng
               </button>
@@ -751,10 +718,7 @@ export const GoogleDriveSyncPanel: React.FC<GoogleDriveSyncPanelProps> = ({
                           </button>
                           <button
                             type="button"
-                            onClick={async () => {
-                              try { await downloadBackupEntryToDisk(f); setStatusMessage({ kind: 'ok', text: `Đã lưu ${f.fileName} vào thiết bị.` }); }
-                              catch (error) { setStatusMessage({ kind: 'err', text: error instanceof Error ? error.message : 'Không tải được file sao lưu.' }); }
-                            }}
+                            onClick={() => downloadBackupEntryToDisk(f)}
                             className="btn-glass-secondary min-h-[32px] px-2.5 text-[11px] font-bold cursor-pointer"
                           >
                             Tải file

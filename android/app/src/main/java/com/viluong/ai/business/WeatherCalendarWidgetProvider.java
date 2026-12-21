@@ -1,6 +1,5 @@
 package com.viluong.ai.business;
 
-import android.app.AlarmManager;
 import android.app.PendingIntent;
 import android.appwidget.AppWidgetManager;
 import android.appwidget.AppWidgetProvider;
@@ -8,484 +7,161 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
-import android.content.pm.PackageManager;
 import android.location.Location;
 import android.location.LocationManager;
+import android.os.CancellationSignal;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import android.net.ConnectivityManager;
-import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.os.Build;
-import android.os.CancellationSignal;
-import android.os.SystemClock;
 import android.widget.RemoteViews;
-
 import org.json.JSONObject;
-
-import java.io.ByteArrayOutputStream;
-import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.time.LocalDate;
-import java.time.LocalTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.Locale;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicReference;
 
-/** One configurable home-screen widget provider with five glass styles and cached live weather. */
+/** One configurable home-screen widget provider; the in-app selector chooses among five glass skins. */
 public class WeatherCalendarWidgetProvider extends AppWidgetProvider {
     public static final String ACTION_MIC = "com.viluong.ai.business.WIDGET_MIC";
     public static final String ACTION_NEXT_STYLE = "com.viluong.ai.business.WIDGET_NEXT_STYLE";
-    public static final String ACTION_REFRESH_WEATHER = "com.viluong.ai.business.WIDGET_REFRESH_WEATHER";
-    public static final String ACTION_PERIODIC_WEATHER = "com.viluong.ai.business.WIDGET_PERIODIC_WEATHER";
-
     private static final String PREFS = "vl_weather_calendar_widget";
     private static final String KEY_STYLE = "style";
     private static final String KEY_WEATHER = "weather_cache";
-    private static final String KEY_WEATHER_CACHED_AT = "weather_cached_at";
-    private static final String KEY_WEATHER_CODE = "weather_code";
-    private static final String KEY_LATITUDE = "weather_latitude";
-    private static final String KEY_LONGITUDE = "weather_longitude";
-    private static final String KEY_LOCATION_NAME = "weather_location_name";
-    private static final String KEY_CACHE_STALE = "weather_cache_stale";
-    private static final double DEFAULT_LATITUDE = 10.765;
-    private static final double DEFAULT_LONGITUDE = 106.603;
-    private static final long WEATHER_REFRESH_INTERVAL_MS = 60L * 60L * 1000L;
-    private static final AtomicBoolean WEATHER_REFRESHING = new AtomicBoolean(false);
-    private static final ZoneId VIETNAM_ZONE = ZoneId.of("Asia/Ho_Chi_Minh");
+    private static final String[] STYLE_LABELS = {
+        "Ngang cổ điển · Classic 3D",
+        "Tầng tách rời · Split Glass",
+        "Tâm điểm 3D · Hero Center",
+        "Kính siêu trong · Ultra Clear",
+        "Chân trời đổi sắc · Horizon 3D"
+    };
 
-    @Override
-    public void onUpdate(Context context, AppWidgetManager manager, int[] ids) {
-        scheduleWeatherRefresh(context);
+    @Override public void onUpdate(Context context, AppWidgetManager manager, int[] ids) {
         refreshAll(context, manager, ids);
-        // Route the first refresh through the receiver so goAsync() keeps its broadcast alive.
-        Intent weatherRefresh = new Intent(context, WidgetActionReceiver.class).setAction(ACTION_PERIODIC_WEATHER);
-        context.sendBroadcast(weatherRefresh);
-    }
-
-    @Override
-    public void onEnabled(Context context) {
-        scheduleWeatherRefresh(context);
-        refreshWeather(context);
-    }
-
-    @Override
-    public void onDisabled(Context context) {
-        cancelWeatherRefresh(context);
+        refreshWeatherAsync(context);
     }
 
     public static void refreshAll(Context context) {
-        Context appContext = context.getApplicationContext();
-        AppWidgetManager manager = AppWidgetManager.getInstance(appContext);
-        int[] ids = manager.getAppWidgetIds(new ComponentName(appContext, WeatherCalendarWidgetProvider.class));
-        refreshAll(appContext, manager, ids);
+        AppWidgetManager manager=AppWidgetManager.getInstance(context);
+        int[] ids=manager.getAppWidgetIds(new ComponentName(context,WeatherCalendarWidgetProvider.class));
+        refreshAll(context,manager,ids);
     }
 
     /** Persist the selected glass skin and notify Android's widget host immediately. */
     public static int setStyle(Context context, int requestedStyle) {
-        int style = Math.floorMod(requestedStyle, 5);
+        int style = Math.floorMod(requestedStyle, STYLE_LABELS.length);
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                .edit().putInt(KEY_STYLE, style).apply();
+            .edit().putInt(KEY_STYLE, style).apply();
         AppWidgetManager manager = AppWidgetManager.getInstance(context);
         int[] ids = manager.getAppWidgetIds(new ComponentName(context, WeatherCalendarWidgetProvider.class));
         if (ids.length == 0) return 0;
-        Intent update = new Intent(AppWidgetManager.ACTION_APPWIDGET_UPDATE)
-                .setComponent(new ComponentName(context, WeatherCalendarWidgetProvider.class));
+        Intent update = new Intent(AppWidgetManager.ACTION_APPWIDGET_UPDATE);
+        update.setComponent(new ComponentName(context, WeatherCalendarWidgetProvider.class));
         update.putExtra(AppWidgetManager.EXTRA_APPWIDGET_IDS, ids);
         context.sendBroadcast(update);
         return ids.length;
     }
 
-    private static void refreshAll(Context context, AppWidgetManager manager, int[] ids) {
-        if (ids == null || ids.length == 0) return;
-
-        LocalDate date = LocalDate.now(VIETNAM_ZONE);
-        int[] lunar = VietnameseLunarCalendar.fromSolar(date);
-        String dow = date.format(DateTimeFormatter.ofPattern("EEE", new Locale("vi", "VN")));
-        String lunarDate = "AL " + lunar[0] + "/" + lunar[1] + (lunar[3] == 1 ? " nhuận" : "");
-        String solar = dow + ", " + date.format(DateTimeFormatter.ofPattern("dd/MM")) + " · " + lunarDate;
-
-        SharedPreferences prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        String weather = getCachedWeather(prefs);
-        String reminder = prefs.getString("reminder", "Nhắc nợ · Lịch giao hàng");
-        int style = Math.floorMod(prefs.getInt(KEY_STYLE, 0), 5);
-        int[] layouts = {
-                R.layout.widget_lunar_weather,
-                R.layout.widget_weather_calendar_split,
-                R.layout.widget_weather_calendar_hero,
-                R.layout.widget_weather_calendar_clear,
-                R.layout.widget_weather_calendar_horizon
-        };
-        int[] backgrounds = {
-                R.drawable.widget_glass_classic,
-                R.drawable.widget_glass_split,
-                R.drawable.widget_glass_hero,
-                R.drawable.widget_glass_clear,
-                R.drawable.widget_glass_horizon
-        };
-
-        for (int id : ids) {
-            RemoteViews views = new RemoteViews(context.getPackageName(), layouts[style]);
-            views.setTextViewText(R.id.widget_time,
-                    LocalTime.now(VIETNAM_ZONE).format(DateTimeFormatter.ofPattern("HH:mm")));
-            views.setTextViewText(R.id.widget_solar, solar);
-            views.setTextViewText(R.id.widget_weather,
-                    WEATHER_REFRESHING.get() ? "Đang cập nhật..." : weather);
-            views.setTextViewText(R.id.widget_weather_location, compactLocationName(
-                    prefs.getString(KEY_LOCATION_NAME, "Bình Tân")));
-            views.setImageViewResource(R.id.widget_weather_icon,
-                    weatherIconResource(prefs.getInt(KEY_WEATHER_CODE, -1), weather));
-            views.setTextViewText(R.id.widget_reminder, reminder);
-            int background = backgrounds[style];
-            if (style == 4) {
-                int hour = LocalTime.now(VIETNAM_ZONE).getHour();
-                background = hour < 11 ? R.drawable.widget_glass_horizon_morning
-                        : (hour < 18 ? R.drawable.widget_glass_horizon_evening
-                        : R.drawable.widget_glass_horizon_night);
+    private static void refreshAll(Context c, AppWidgetManager manager, int[] ids) {
+        LocalDate date=LocalDate.now(ZoneId.of("Asia/Ho_Chi_Minh"));
+        int[] lunar=VietnameseLunarCalendar.fromSolar(date);
+        String holiday=VietnameseLunarCalendar.holidayLabel(date,lunar[0],lunar[1]);
+        if (holiday.isEmpty()) {
+            for (int i=1;i<=30;i++) {
+                LocalDate candidate=date.plusDays(i); int[] l=VietnameseLunarCalendar.fromSolar(candidate);
+                if (l[0]==1 && l[1]==1 && l[3]==0) { holiday="Còn "+i+" ngày đến Tết"; break; }
             }
-            views.setInt(R.id.widget_root, "setBackgroundResource", background);
-
-            // Start the native floating assistant directly from the widget tap.
-            // Do NOT target MainActivity: doing so launches the full app before the
-            // overlay can appear. A service PendingIntent keeps this flow native-only.
-            Intent mic = new Intent(context, FloatingBubbleService.class)
-                    .setAction(FloatingBubbleService.ACTION_START_WAKE_SESSION)
-                    .setData(android.net.Uri.parse("viluong://widget/mic/" + id));
-            mic.putExtra(FloatingBubbleService.EXTRA_TRIGGER, "widget_mic");
-            mic.putExtra(FloatingBubbleService.EXTRA_REMAINDER, "");
-            mic.putExtra(FloatingBubbleService.EXTRA_IS_LOCKED, false);
-            mic.putExtra(FloatingBubbleService.EXTRA_START_LISTENING, true);
-            views.setOnClickPendingIntent(R.id.widget_mic, PendingIntent.getService(
-                    context, 4100 + id, mic, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
-
-            Intent nextStyle = new Intent(context, WidgetActionReceiver.class).setAction(ACTION_NEXT_STYLE);
-            views.setOnClickPendingIntent(R.id.widget_time, PendingIntent.getBroadcast(
-                    context, 4200 + id, nextStyle, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
-
-            Intent open = new Intent(context, MainActivity.class)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-            views.setOnClickPendingIntent(R.id.widget_root, PendingIntent.getActivity(
-                    context, 4300 + id, open, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
-            manager.updateAppWidget(id, views);
         }
-    }
-
-    private static String getCachedWeather(SharedPreferences prefs) {
-        String cached = prefs.getString(KEY_WEATHER, "");
-        if (cached == null || cached.trim().isEmpty() || !cached.toLowerCase(new Locale("vi", "VN")).contains("°c")) {
-            return "Chưa có dữ liệu";
+        String dow=date.format(DateTimeFormatter.ofPattern("EEE",new Locale("vi","VN")));
+        String solar=dow+", "+date.format(DateTimeFormatter.ofPattern("dd/MM"))+" · Âm lịch Việt Nam · offline";
+        String lunarText="✿ Âm lịch & ngày lễ Việt Nam · ÂL "+lunar[0]+"/"+lunar[1]+(lunar[3]==1?" nhuận":"")+(holiday.isEmpty()?"":" · "+holiday);
+        SharedPreferences p=c.getSharedPreferences(PREFS,Context.MODE_PRIVATE);
+        String weather=p.getString(KEY_WEATHER,"Chạm để cập nhật thời tiết");
+        String reminder=p.getString("reminder","Nhắc nợ · Lịch giao hàng");
+        int style=p.getInt(KEY_STYLE,0);
+        for(int id:ids){
+            int[] layouts={R.layout.widget_lunar_weather,R.layout.widget_weather_calendar_split,R.layout.widget_weather_calendar_hero,R.layout.widget_weather_calendar_clear,R.layout.widget_weather_calendar_horizon};
+            RemoteViews v=new RemoteViews(c.getPackageName(),layouts[Math.floorMod(style,5)]);
+            v.setTextViewText(R.id.widget_time,java.time.LocalTime.now(ZoneId.of("Asia/Ho_Chi_Minh")).format(DateTimeFormatter.ofPattern("HH:mm")));
+            v.setTextViewText(R.id.widget_solar,solar);
+            v.setTextViewText(R.id.widget_lunar,lunarText);
+            v.setTextViewText(R.id.widget_weather,compactWeatherLabel(weather));
+            String lowerWeather=weather.toLowerCase(new Locale("vi","VN"));
+            int hour=java.time.LocalTime.now(ZoneId.of("Asia/Ho_Chi_Minh")).getHour();
+            int weatherIcon;
+            if(lowerWeather.contains("dông")||lowerWeather.contains("giông")||lowerWeather.contains("sấm")||lowerWeather.contains("thunder")||lowerWeather.contains("storm")) {
+                weatherIcon=R.drawable.widget_weather_thunder;
+            } else if(lowerWeather.contains("mưa")||lowerWeather.contains("rain")||lowerWeather.contains("drizzle")) {
+                weatherIcon=R.drawable.widget_weather_rain;
+            } else if(hour>=18||hour<6) {
+                weatherIcon=R.drawable.widget_weather_night;
+            } else {
+                weatherIcon=R.drawable.widget_weather_sun_cloud;
+            }
+            v.setImageViewResource(R.id.widget_weather_icon,weatherIcon);
+            v.setTextViewText(R.id.widget_reminder,reminder);
+            v.setTextViewText(R.id.widget_style,STYLE_LABELS[Math.floorMod(style,STYLE_LABELS.length)]);
+            int[] bgs={R.drawable.widget_glass_classic,R.drawable.widget_glass_split,R.drawable.widget_glass_hero,R.drawable.widget_glass_clear,R.drawable.widget_glass_horizon};
+            int background=bgs[Math.floorMod(style,5)];
+            if(style==4){background=hour<11?R.drawable.widget_glass_horizon_morning:(hour<18?R.drawable.widget_glass_horizon_evening:R.drawable.widget_glass_horizon_night); if(!holiday.isEmpty()) background=R.drawable.widget_glass_horizon_evening;}
+            v.setInt(R.id.widget_root,"setBackgroundResource",background);
+            Intent mic=new Intent(c,WidgetActionReceiver.class).setAction(ACTION_MIC);
+            v.setOnClickPendingIntent(R.id.widget_mic,PendingIntent.getBroadcast(c,4100+id,mic,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE));
+            Intent next=new Intent(c,WidgetActionReceiver.class).setAction(ACTION_NEXT_STYLE);
+            v.setOnClickPendingIntent(R.id.widget_style,PendingIntent.getBroadcast(c,4200+id,next,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE));
+            Intent open=new Intent(c,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK|Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            v.setOnClickPendingIntent(R.id.widget_root,PendingIntent.getActivity(c,4300+id,open,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE));
+            manager.updateAppWidget(id,v);
         }
-        String compact = compactWeatherLabel(cached);
-        return prefs.getBoolean(KEY_CACHE_STALE, false) ? compact + " · cache" : compact;
-    }
-
-    private static String compactLocationName(String name) {
-        if (name == null || name.trim().isEmpty()) return "Bình Tân";
-        String value = name.trim().replaceAll("\\s+", " ");
-        // Keep the widget label short and prevent long reverse-geocode results overflowing.
-        if (value.length() > 22) value = value.substring(0, 21).trim() + "…";
-        return value;
     }
 
     private static String compactWeatherLabel(String weather) {
-        if (weather == null || weather.trim().isEmpty()) return "Chưa có dữ liệu";
-        String value = weather.trim();
-        // Migrate the earlier cache format: city · 28°C · mây rải rác.
-        String[] parts = value.split("\\s*·\\s*");
-        if (parts.length >= 3) value = parts[1].trim() + " · " + parts[2].trim();
-        value = value.replace("° ·", "°C ·").trim();
-        return value;
+        if (weather == null || weather.trim().isEmpty()) return "Thời tiết";
+        String[] parts = weather.split("\\s*·\\s*");
+        if (parts.length >= 3) {
+            String temperature = parts[1].replace("°C", "°").trim();
+            String description = parts[2].trim();
+            if (!description.isEmpty()) {
+                description = description.substring(0, 1).toUpperCase(new Locale("vi", "VN")) + description.substring(1);
+            }
+            return (temperature + " · " + description).trim();
+        }
+        if (weather.toLowerCase(new Locale("vi", "VN")).contains("chạm để cập nhật")) return "Chạm để cập nhật";
+        return weather;
     }
 
-    public static void refreshWeather(Context context) {
-        refreshWeather(context, null);
-    }
+    public static void refreshWeather(Context c) { refreshWeatherAsync(c); }
 
-    /** Optional completion callback lets a BroadcastReceiver safely use goAsync(). */
-    public static void refreshWeather(Context context, Runnable completion) {
-        Context appContext = context.getApplicationContext();
-        if (!hasValidatedInternet(appContext)) {
-            // Keep the latest successful response visible and mark it as cached while offline.
-            appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-                    .putBoolean(KEY_CACHE_STALE, true).apply();
-            refreshAll(appContext);
-            runCompletion(completion);
-            return;
-        }
-        if (!WEATHER_REFRESHING.compareAndSet(false, true)) {
-            runCompletion(completion);
-            return;
-        }
-        refreshAll(appContext);
-
+    private static void refreshWeatherAsync(Context c) {
         new Thread(() -> {
-            HttpURLConnection connection = null;
+            HttpURLConnection conn=null;
             try {
-                SharedPreferences prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-                Location location = resolveLocation(appContext, prefs);
-                if (location == null) {
-                    location = new Location("widget-default");
-                    location.setLatitude(DEFAULT_LATITUDE);
-                    location.setLongitude(DEFAULT_LONGITUDE);
-                }
-                String locationName = resolveLocationName(location, prefs);
-
-                String endpoint = "https://api.open-meteo.com/v1/forecast?latitude="
-                        + location.getLatitude() + "&longitude=" + location.getLongitude()
-                        + "&current=temperature_2m,weather_code&timezone=Asia%2FBangkok";
-                connection = (HttpURLConnection) new URL(endpoint).openConnection();
-                connection.setConnectTimeout(8000);
-                connection.setReadTimeout(8000);
-                connection.setRequestMethod("GET");
-                connection.setRequestProperty("Accept", "application/json");
-                connection.setRequestProperty("User-Agent", "ViLuongBusiness-WeatherWidget/1.1");
-
-                int responseCode = connection.getResponseCode();
-                if (responseCode != HttpURLConnection.HTTP_OK) {
-                    throw new IllegalStateException("Weather endpoint returned HTTP " + responseCode);
-                }
-                String response = readFully(connection.getInputStream());
-                JSONObject root = new JSONObject(response);
-                JSONObject current = root.getJSONObject("current");
-                double temperature = current.getDouble("temperature_2m");
-                int weatherCode = current.getInt("weather_code");
-                String description = weatherDescriptionVi(weatherCode);
-                String formatted = String.format(Locale.US, "%.0f°C · %s", temperature, description);
-
-                prefs.edit()
-                        .putString(KEY_WEATHER, formatted)
-                        .putInt(KEY_WEATHER_CODE, weatherCode)
-                        .putString(KEY_LOCATION_NAME, locationName)
-                        .putBoolean(KEY_CACHE_STALE, false)
-                        .putLong(KEY_WEATHER_CACHED_AT, System.currentTimeMillis())
-                        .putFloat(KEY_LATITUDE, (float) location.getLatitude())
-                        .putFloat(KEY_LONGITUDE, (float) location.getLongitude())
-                        .apply();
-            } catch (Exception error) {
-                prefsMarkCacheStale(appContext);
-                android.util.Log.w("VLWeatherWidget", "Cập nhật thời tiết thất bại; giữ cache hợp lệ.", error);
-            } finally {
-                if (connection != null) connection.disconnect();
-                WEATHER_REFRESHING.set(false);
-                refreshAll(appContext);
-                runCompletion(completion);
-            }
-        }, "vl-widget-weather").start();
-    }
-
-    private static void prefsMarkCacheStale(Context context) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-                .putBoolean(KEY_CACHE_STALE, true).apply();
-    }
-
-    /** Reverse-geocode with public Nominatim; never query or broadcast the OEM weather app. */
-    private static String resolveLocationName(Location location, SharedPreferences prefs) {
-        String cachedName = prefs.getString(KEY_LOCATION_NAME, "");
-        if (!cachedName.trim().isEmpty() && prefs.contains(KEY_LATITUDE) && prefs.contains(KEY_LONGITUDE)) {
-            float oldLat = prefs.getFloat(KEY_LATITUDE, 0f);
-            float oldLon = prefs.getFloat(KEY_LONGITUDE, 0f);
-            if (Math.abs(oldLat - location.getLatitude()) < 0.005
-                    && Math.abs(oldLon - location.getLongitude()) < 0.005) {
-                return compactLocationName(cachedName);
-            }
-        }
-        HttpURLConnection connection = null;
-        try {
-            String endpoint = "https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat="
-                    + location.getLatitude() + "&lon=" + location.getLongitude() + "&zoom=14&addressdetails=1";
-            connection = (HttpURLConnection) new URL(endpoint).openConnection();
-            connection.setConnectTimeout(5000);
-            connection.setReadTimeout(5000);
-            connection.setRequestMethod("GET");
-            connection.setRequestProperty("Accept", "application/json");
-            connection.setRequestProperty("User-Agent", "ViLuongBusiness/1.0 (contact: tranviluong8800@gmail.com)");
-            if (connection.getResponseCode() != HttpURLConnection.HTTP_OK) return "Bình Tân";
-            JSONObject root = new JSONObject(readFully(connection.getInputStream()));
-            JSONObject address = root.optJSONObject("address");
-            if (address == null) return "Bình Tân";
-            String ward = firstNonEmpty(address, "quarter", "suburb", "neighbourhood", "village");
-            String district = firstNonEmpty(address, "city_district", "district", "county");
-            if (!district.isEmpty() && !district.toLowerCase(new Locale("vi", "VN")).contains("bình tân")) {
-                district = district.replace("District", "Quận").replace("Binh Tan", "Bình Tân");
-            }
-            String result = !ward.isEmpty() && !district.isEmpty() ? ward + ", " + district
-                    : (!district.isEmpty() ? district : (!ward.isEmpty() ? ward : "Bình Tân"));
-            return compactLocationName(result);
-        } catch (Exception error) {
-            android.util.Log.d("VLWeatherWidget", "Reverse geocode unavailable; use district fallback.", error);
-            return "Bình Tân";
-        } finally {
-            if (connection != null) connection.disconnect();
-        }
-    }
-
-    private static String firstNonEmpty(JSONObject object, String... keys) {
-        for (String key : keys) {
-            String value = object.optString(key, "").trim();
-            if (!value.isEmpty() && !"null".equalsIgnoreCase(value)) return value;
-        }
-        return "";
-    }
-
-    private static void runCompletion(Runnable completion) {
-        if (completion == null) return;
-        try {
-            completion.run();
-        } catch (Exception error) {
-            android.util.Log.w("VLWeatherWidget", "Widget refresh completion callback failed.", error);
-        }
-    }
-
-    private static boolean hasValidatedInternet(Context context) {
-        try {
-            ConnectivityManager manager = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
-            if (manager == null) return false;
-            Network active = manager.getActiveNetwork();
-            if (active == null) return false;
-            NetworkCapabilities capabilities = manager.getNetworkCapabilities(active);
-            return capabilities != null
-                    && capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
-                    && capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);
-        } catch (Exception ignored) {
-            return false;
-        }
-    }
-
-    private static Location resolveLocation(Context context, SharedPreferences prefs) {
-        LocationManager manager = (LocationManager) context.getSystemService(Context.LOCATION_SERVICE);
-        Location location = null;
-        boolean hasFine = context.checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION)
-                == PackageManager.PERMISSION_GRANTED;
-        boolean hasCoarse = context.checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION)
-                == PackageManager.PERMISSION_GRANTED;
-        if (manager != null && (hasFine || hasCoarse)) {
-            try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    AtomicReference<Location> found = new AtomicReference<>();
-                    CountDownLatch latch = new CountDownLatch(1);
-                    CancellationSignal cancellation = new CancellationSignal();
-                    try {
-                        manager.getCurrentLocation(LocationManager.NETWORK_PROVIDER, cancellation,
-                                context.getMainExecutor(), result -> {
-                                    found.set(result);
-                                    latch.countDown();
-                                });
-                        latch.await(2500, TimeUnit.MILLISECONDS);
-                    } catch (Exception ignored) {
-                        cancellation.cancel();
+                SharedPreferences p=c.getSharedPreferences(PREFS,Context.MODE_PRIVATE);
+                String key=WidgetSecretStore.read(c);
+                if(key.trim().isEmpty()) return;
+                LocationManager lm=(LocationManager)c.getSystemService(Context.LOCATION_SERVICE);
+                Location loc=null;
+                try {
+                    if(lm!=null && Build.VERSION.SDK_INT>=Build.VERSION_CODES.R) {
+                        AtomicReference<Location> found=new AtomicReference<>(); CountDownLatch latch=new CountDownLatch(1);
+                        CancellationSignal cancel=new CancellationSignal();
+                        try { lm.getCurrentLocation(LocationManager.NETWORK_PROVIDER,cancel,c.getMainExecutor(),value->{found.set(value);latch.countDown();}); latch.await(2200,TimeUnit.MILLISECONDS); }
+                        catch(Exception ignored) { cancel.cancel(); }
+                        loc=found.get();
                     }
-                    location = found.get();
-                }
-                if (location == null && manager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
-                    location = manager.getLastKnownLocation(LocationManager.NETWORK_PROVIDER);
-                }
-                if (location == null && hasFine && manager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-                    location = manager.getLastKnownLocation(LocationManager.GPS_PROVIDER);
-                }
-                if (location == null && manager.isProviderEnabled(LocationManager.PASSIVE_PROVIDER)) {
-                    location = manager.getLastKnownLocation(LocationManager.PASSIVE_PROVIDER);
-                }
-            } catch (SecurityException ignored) {
-                // Fall back to the last coordinates saved during a previous successful update.
-            }
-        }
-        if (location != null) return location;
-        if (prefs.contains(KEY_LATITUDE) && prefs.contains(KEY_LONGITUDE)) {
-            Location cached = new Location("widget-cache");
-            cached.setLatitude(prefs.getFloat(KEY_LATITUDE, 0f));
-            cached.setLongitude(prefs.getFloat(KEY_LONGITUDE, 0f));
-            return cached;
-        }
-        return null;
-    }
-
-    private static String readFully(InputStream input) throws Exception {
-        try (InputStream in = input; ByteArrayOutputStream out = new ByteArrayOutputStream()) {
-            byte[] buffer = new byte[4096];
-            int count;
-            while ((count = in.read(buffer)) != -1) out.write(buffer, 0, count);
-            return out.toString("UTF-8");
-        }
-    }
-
-    private static String weatherDescriptionVi(int code) {
-        switch (code) {
-            case 0: return "Trời quang";
-            case 1: return "Ít mây";
-            case 2: return "Mây rải rác";
-            case 3: return "Nhiều mây";
-            case 45:
-            case 48: return "Sương mù";
-            case 51:
-            case 53:
-            case 55: return "Mưa phùn";
-            case 56:
-            case 57: return "Mưa phùn lạnh";
-            case 61:
-            case 63:
-            case 65: return "Mưa";
-            case 66:
-            case 67: return "Mưa lạnh";
-            case 71:
-            case 73:
-            case 75:
-            case 77: return "Tuyết";
-            case 80:
-            case 81:
-            case 82: return "Mưa rào";
-            case 85:
-            case 86: return "Mưa tuyết";
-            case 95: return "Dông";
-            case 96:
-            case 99: return "Dông, mưa đá";
-            default: return "Thời tiết thay đổi";
-        }
-    }
-
-    private static int weatherIconResource(int code, String weatherText) {
-        if (code == 95 || code == 96 || code == 99) return R.drawable.widget_weather_thunder;
-        if ((code >= 51 && code <= 67) || (code >= 80 && code <= 82) || code == 85 || code == 86) {
-            return R.drawable.widget_weather_rain;
-        }
-        if (code == 0 && LocalTime.now(VIETNAM_ZONE).getHour() >= 18) return R.drawable.widget_weather_night;
-        if (code == 45 || code == 48) return R.drawable.widget_weather_night;
-        if (code >= 0) return R.drawable.widget_weather_sun_cloud;
-        String lower = weatherText == null ? "" : weatherText.toLowerCase(new Locale("vi", "VN"));
-        if (lower.contains("dông") || lower.contains("giông") || lower.contains("sấm")) {
-            return R.drawable.widget_weather_thunder;
-        }
-        if (lower.contains("mưa")) return R.drawable.widget_weather_rain;
-        return LocalTime.now(VIETNAM_ZONE).getHour() >= 18
-                ? R.drawable.widget_weather_night : R.drawable.widget_weather_sun_cloud;
-    }
-
-    private static void scheduleWeatherRefresh(Context context) {
-        try {
-            AlarmManager alarmManager = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
-            if (alarmManager == null) return;
-            Intent intent = new Intent(context, WidgetActionReceiver.class).setAction(ACTION_PERIODIC_WEATHER);
-            PendingIntent pending = PendingIntent.getBroadcast(context, 4501, intent,
-                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-            alarmManager.setInexactRepeating(AlarmManager.ELAPSED_REALTIME_WAKEUP,
-                    SystemClock.elapsedRealtime() + TimeUnit.MINUTES.toMillis(30),
-                    WEATHER_REFRESH_INTERVAL_MS, pending);
-        } catch (Exception error) {
-            android.util.Log.w("VLWeatherWidget", "Không thể lên lịch cập nhật thời tiết định kỳ.", error);
-        }
-    }
-
-    private static void cancelWeatherRefresh(Context context) {
-        try {
-            AlarmManager alarmManager = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
-            Intent intent = new Intent(context, WidgetActionReceiver.class).setAction(ACTION_PERIODIC_WEATHER);
-            PendingIntent pending = PendingIntent.getBroadcast(context, 4501, intent,
-                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-            if (alarmManager != null) alarmManager.cancel(pending);
-            pending.cancel();
-        } catch (Exception ignored) {
-        }
+                    if(loc==null && lm!=null) loc=lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER);
+                    if(loc==null && lm!=null) loc=lm.getLastKnownLocation(LocationManager.GPS_PROVIDER);
+                } catch(SecurityException ignored) {}
+                if(loc==null) return;
+                String url="https://api.openweathermap.org/data/2.5/weather?lat="+loc.getLatitude()+"&lon="+loc.getLongitude()+"&appid="+key+"&units=metric&lang=vi";
+                conn=(HttpURLConnection)new URL(url).openConnection(); conn.setConnectTimeout(3500); conn.setReadTimeout(3500); conn.setRequestProperty("User-Agent","ViLuongBusiness-WeatherWidget/1.0");
+                if(conn.getResponseCode()==200){ java.io.InputStream in=conn.getInputStream(); java.io.ByteArrayOutputStream out=new java.io.ByteArrayOutputStream(); byte[] b=new byte[2048]; int n; while((n=in.read(b))>0) out.write(b,0,n); JSONObject j=new JSONObject(out.toString("UTF-8")); double temp=j.getJSONObject("main").getDouble("temp"); String desc=j.getJSONArray("weather").getJSONObject(0).optString("description","Thời tiết"); String city=j.optString("name",""); p.edit().putString(KEY_WEATHER,String.format(Locale.US,"%s · %.0f°C · %s",city,temp,desc)).putLong("weather_cached_at",System.currentTimeMillis()).apply(); refreshAll(c); }
+            } catch(Exception ignored) { /* retain last successful app-owned cache */ }
+            finally { if(conn!=null) conn.disconnect(); }
+        },"vl-widget-weather").start();
     }
 }

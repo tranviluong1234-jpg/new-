@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Clipboard } from '@capacitor/clipboard';
 import { nativeOpenExternalUrl } from '../utils/capacitorBridge';
-import { withActionTimeout } from '../utils/asyncActionGuard';
 
 export interface ApiKeyCardProps {
   title: string;
@@ -67,12 +66,8 @@ export const ApiKeyCard: React.FC<ApiKeyCardProps> = ({
   const handleSave = async () => {
     setSaving(true);
     try {
-      await withActionTimeout(async () => {
-        await onSave(draft.trim());
-      }, 8_000, 'Lưu API key');
+      await onSave(draft.trim());
       showTempFeedback(draft.trim() ? 'Đã lưu key vào máy ✓' : 'Đã xóa key khỏi máy');
-    } catch (error) {
-      showTempFeedback(error instanceof Error ? error.message : 'Không lưu được API key.');
     } finally {
       setSaving(false);
     }

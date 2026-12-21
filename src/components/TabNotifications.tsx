@@ -1,6 +1,5 @@
 import { Loader2, Search, Settings } from 'lucide-react';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
 import {
   AppSettings,
   MonitoredApp,
@@ -31,50 +30,37 @@ import { LiquidCheckbox, LiquidToggle } from './LiquidControls';
 type InstalledAppRowProps = {
   app: MonitoredApp;
   failedIcon: boolean;
-  iconPending: boolean;
-  onToggle: (appKey: string) => void;
-  onIconError: (appKey: string) => void;
+  onToggle: (packageName: string) => void;
+  onIconError: (packageName: string) => void;
 };
 
 const InstalledAppPickerRow = React.memo(function InstalledAppPickerRow({
   app,
   failedIcon,
-  iconPending,
   onToggle,
   onIconError,
 }: InstalledAppRowProps) {
   const packageName = String(app.packageName || '');
-  const appKey = String(app.appKey || `${app.profileId || 'current'}:${packageName}:${app.componentName || packageName}`);
   const appName = String(app.name || packageName || 'Ứng dụng không tên');
-  const iconSource = failedIcon ? undefined : (app.iconBase64 || app.fallbackIconBase64);
-  const hasAnyIconPayload = Boolean(app.iconBase64 || app.fallbackIconBase64);
   return (
     <div className="app-card-muted p-3 flex items-center gap-3">
-      {iconSource ? (
+      {app.iconBase64 && !failedIcon ? (
         <img
-          src={iconSource}
+          src={app.iconBase64}
           alt={appName}
-          onError={(event) => {
-            const fallback = app.fallbackIconBase64;
-            if (fallback && event.currentTarget.src !== fallback) event.currentTarget.src = fallback;
-            else onIconError(appKey);
-          }}
+          onError={() => onIconError(packageName)}
           loading="lazy"
           className="w-8 h-8 rounded-xl object-cover shrink-0 border border-white/70 bg-white/80"
         />
-      ) : iconPending ? (
-        <div aria-label={`Đang tải icon ${appName}`} className="w-8 h-8 rounded-xl shrink-0 border border-white/60 bg-slate-200/50 dark:bg-slate-700/50 animate-pulse" />
-      ) : hasAnyIconPayload ? (
-        <div aria-label={`Icon ${appName} không tải được`} className="w-8 h-8 rounded-xl shrink-0 border border-white/70 bg-slate-200/80 dark:bg-slate-700/80 flex items-center justify-center text-xs font-black text-slate-600 dark:text-slate-200">{appName.slice(0, 1).toLocaleUpperCase()}</div>
       ) : (
-        <div aria-label={`Ứng dụng ${appName} chưa có icon`} className="w-8 h-8 rounded-xl shrink-0 border border-white/70 bg-slate-200/80 dark:bg-slate-700/80 flex items-center justify-center text-[10px] font-black text-slate-600 dark:text-slate-200">APP</div>
+        <Icon3D name={app.category === 'bank' ? 'bank' : packageName.includes('zalo') ? 'zalo' : 'notifications'} size={28} />
       )}
       <div className="flex-1 min-w-0">
         <LiquidCheckbox
           checked={Boolean(app.selected)}
-          onChange={() => onToggle(appKey)}
+          onChange={() => onToggle(packageName)}
           label={`${appName}${app.isSystem ? ' (Hệ thống)' : ''}`}
-          sublabel={`${packageName}${app.profileLabel ? ` · ${app.profileLabel}` : ''}${app.notificationTag ? ` · tag: ${app.notificationTag}` : ''}`}
+          sublabel={packageName}
         />
       </div>
     </div>
@@ -87,7 +73,6 @@ interface TabNotificationsProps {
   notifications: NotificationItem[];
   notificationLogs?: NotificationLogEntry[];
   weather: WeatherState | null;
-  weatherLoading?: boolean;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
   onUpdateApps: (apps: MonitoredApp[]) => void;
   onReadNotification: (item: NotificationItem) => void;
@@ -108,7 +93,6 @@ export const TabNotifications: React.FC<TabNotificationsProps> = ({
   notifications,
   notificationLogs = [],
   weather,
-  weatherLoading = false,
   onUpdateSettings,
   onUpdateApps,
   onReadNotification,
@@ -135,7 +119,6 @@ export const TabNotifications: React.FC<TabNotificationsProps> = ({
     () => audioTaskManager.getSnapshot().notificationPaused
   );
   const [failedIconPkgs, setFailedIconPkgs] = useState<Record<string, boolean>>({});
-  const [nativeAppsHydrated, setNativeAppsHydrated] = useState(() => !isNativeAndroid());
   const [visibleAppLimit, setVisibleAppLimit] = useState(60);
   const scanRequestRef = useRef(0);
   const requestingPermissionRef = useRef(false);
@@ -147,13 +130,9 @@ export const TabNotifications: React.FC<TabNotificationsProps> = ({
 
   const selectedApps = apps.filter((a) => a.installed && a.selected);
   const selectedPackageSet = new Set(selectedApps.map((a) => a.packageName));
-  const selectedProfilePackageSet = new Set(selectedApps.map((a) => a.userHandleKey || `${a.profileId || 'current'}:${a.packageName}`));
-  const visibleNotifications = notifications.filter((n) => {
-    const isSelected = n.profileId != null
-      ? selectedProfilePackageSet.has(`${n.profileId}:${n.packageName}`)
-      : selectedPackageSet.has(n.packageName);
-    return isSelected && !n.readAloud;
-  });
+  const visibleNotifications = notifications.filter(
+    (n) => selectedPackageSet.has(n.packageName) && !n.readAloud
+  );
 
   useEffect(() => {
     setGpsPermanentlyDenied(Boolean(settings.permissions.gpsPermanentlyDenied));
@@ -189,36 +168,35 @@ export const TabNotifications: React.FC<TabNotificationsProps> = ({
   useEffect(() => {
     if (!isNativeAndroid() || reconciledNativeAppsRef.current) return;
     const bridge = getBridge();
-    if (!bridge?.getInstalledApps) {
-      setNativeAppsHydrated(true);
-      return;
-    }
+    if (!bridge?.getInstalledApps) return;
     reconciledNativeAppsRef.current = true;
 
     void bridge
       .getInstalledApps()
       .then((res) => {
         if (Array.isArray(res?.apps) && res.apps.length > 0) {
-          const appIdentity = (a: MonitoredApp) => a.appKey || `${a.profileId || 'current'}:${a.packageName}:${a.componentName || a.packageName}`;
-          const prevSelectedMap = new Map<string, boolean>(latestAppsRef.current.map((a) => [appIdentity(a), a.selected] as [string, boolean]));
-          const prevIconMap = new Map<string, string | undefined>(latestAppsRef.current.map((a) => [appIdentity(a), a.iconBase64] as [string, string | undefined]));
+          const prevSelectedMap = new Map(
+            latestAppsRef.current.map((a) => [a.packageName, a.selected])
+          );
+          const prevIconMap = new Map(
+            latestAppsRef.current.map((a) => [a.packageName, a.iconBase64])
+          );
           const reconciled: MonitoredApp[] = res.apps
             .filter((a) => a.installed !== false)
             .map((a) => ({
               ...a,
-              appKey: a.appKey || `${a.profileId || 'current'}:${a.packageName}:${a.componentName || a.packageName}`,
-              iconBase64: a.iconBase64 || prevIconMap.get(a.appKey || `${a.profileId || 'current'}:${a.packageName}:${a.componentName || a.packageName}`),
+              iconBase64: a.iconBase64 || prevIconMap.get(a.packageName),
               installed: true,
-              selected: prevSelectedMap.has(a.appKey || `${a.profileId || 'current'}:${a.packageName}:${a.componentName || a.packageName}`)
-                ? Boolean(prevSelectedMap.get(a.appKey || `${a.profileId || 'current'}:${a.packageName}:${a.componentName || a.packageName}`))
-                : Boolean(a.selected),
+              selected:
+                prevSelectedMap.has(a.packageName)
+                  ? Boolean(prevSelectedMap.get(a.packageName))
+                  : Boolean(a.selected),
             }));
           setDraftApps(reconciled);
           onUpdateApps(reconciled);
         }
       })
-      .catch(() => {})
-      .finally(() => setNativeAppsHydrated(true));
+      .catch(() => {});
   }, [onUpdateApps]);
 
   const syncRealPermissionStatuses = useCallback(async () => {
@@ -497,28 +475,28 @@ export const TabNotifications: React.FC<TabNotificationsProps> = ({
       }
       if (requestId !== scanRequestRef.current) return;
 
-      const appIdentity = (a: MonitoredApp) => a.appKey || `${a.profileId || 'current'}:${a.packageName}:${a.componentName || a.packageName}`;
-      const prevSelectedMap = new Map(apps.map((a) => [appIdentity(a), a.selected]));
-      const prevIconMap = new Map(apps.map((a) => [appIdentity(a), a.iconBase64]));
+      const prevSelectedMap = new Map(apps.map((a) => [a.packageName, a.selected]));
+      const prevIconMap = new Map(apps.map((a) => [a.packageName, a.iconBase64]));
+      const seen = new Set<string>();
       const realApps = (Array.isArray(res?.apps) ? res.apps : [])
         .filter((app) => app && app.installed !== false && typeof app.packageName === 'string' && app.packageName.trim())
-        .map((app) => {
-          const normalized = {
-            ...app,
-            profileId: String(app.profileId || 'current'),
-            packageName: app.packageName.trim(),
-            name: String(app.name || app.packageName || 'Ứng dụng không tên'),
-          };
-          const key = app.appKey || `${normalized.profileId}:${normalized.packageName}:${app.componentName || normalized.packageName}`;
-          return {
-            ...normalized,
-            appKey: key,
-            userHandleKey: app.userHandleKey || `${normalized.profileId}:${normalized.packageName}`,
-            iconBase64: app.iconBase64 || prevIconMap.get(key),
-            installed: true,
-            selected: prevSelectedMap.has(key) ? Boolean(prevSelectedMap.get(key)) : Boolean(app.selected),
-          };
-        });
+        .filter((app) => {
+          const pkg = app.packageName.trim();
+          if (seen.has(pkg)) return false;
+          seen.add(pkg);
+          return true;
+        })
+        .map((app) => ({
+          ...app,
+          profileId: String(app.profileId || 'current'),
+          packageName: app.packageName.trim(),
+          name: String(app.name || app.packageName || 'Ứng dụng không tên'),
+          iconBase64: app.iconBase64 || prevIconMap.get(app.packageName),
+          installed: true,
+          selected: prevSelectedMap.has(app.packageName)
+            ? Boolean(prevSelectedMap.get(app.packageName))
+            : Boolean(app.selected),
+        }));
       if (realApps.length > 0) {
         setProfileScanNote(res.profileScanNote || `Đã quét ${realApps.length} ứng dụng trong các hồ sơ Android được phép truy cập.`);
         setFailedIconPkgs({});
@@ -537,14 +515,11 @@ export const TabNotifications: React.FC<TabNotificationsProps> = ({
     }
   };
 
-  const handleToggleDraftApp = useCallback((appKey: string) => {
-    setDraftApps((prev) => prev.map((app) => {
-      const key = app.appKey || `${app.profileId || 'current'}:${app.packageName}:${app.componentName || app.packageName}`;
-      return key === appKey ? { ...app, selected: !app.selected } : app;
-    }));
+  const handleToggleDraftApp = useCallback((pkg: string) => {
+    setDraftApps((prev) => prev.map((app) => (app.packageName === pkg ? { ...app, selected: !app.selected } : app)));
   }, []);
-  const handleIconError = useCallback((appKey: string) => {
-    setFailedIconPkgs((prev) => (prev[appKey] ? prev : { ...prev, [appKey]: true }));
+  const handleIconError = useCallback((pkg: string) => {
+    setFailedIconPkgs((prev) => (prev[pkg] ? prev : { ...prev, [pkg]: true }));
   }, []);
   const filteredDraftApps = useMemo(() => {
     const q = appSearch.trim().toLocaleLowerCase();
@@ -557,17 +532,17 @@ export const TabNotifications: React.FC<TabNotificationsProps> = ({
   const visibleDraftApps = filteredDraftApps.slice(0, visibleAppLimit);
 
   const handleSaveApps = async () => {
-    const cleanedList: MonitoredApp[] = draftApps.filter((a) => a.installed);
+    const cleanedList = draftApps.filter((a) => a.installed);
     onUpdateApps(cleanedList);
-    const selectedApps: MonitoredApp[] = cleanedList.filter((a) => a.selected);
-    const selectedPackages: string[] = Array.from(new Set<string>(selectedApps.map((a) => a.packageName)));
-    const selectedProfilePackages: string[] = Array.from(new Set<string>(selectedApps.map((a) => a.userHandleKey || `${a.profileId || 'current'}:${a.packageName}`)));
+    const selectedPackages = cleanedList
+      .filter((a) => a.selected)
+      .map((a) => a.packageName);
     const bridge = getBridge();
     // Close immediately; a slow OEM NotificationListener/bridge response must
     // never leave the picker looking frozen after the user taps Save.
     closeAppPicker();
     if (bridge?.setMonitoredPackages) {
-      void bridge.setMonitoredPackages({ packages: selectedPackages, profilePackages: selectedProfilePackages }).catch(() => {});
+      void bridge.setMonitoredPackages({ packages: selectedPackages }).catch(() => {});
     }
     dispatchActionTtsEvent('save', {
       entity: 'danh sách ứng dụng',
@@ -799,37 +774,28 @@ export const TabNotifications: React.FC<TabNotificationsProps> = ({
           <div className="space-y-2.5">
             {selectedApps.map((app) => (
               <div
-                key={app.appKey || `${app.profileId || 'current'}:${app.packageName}:${app.componentName || app.packageName}`}
+                key={app.packageName}
                 className="app-card-muted px-3.5 py-2.5 flex items-center justify-between gap-2"
               >
                 <div className="flex items-center gap-2.5 min-w-0">
-                  {(() => {
-                    const appKey = app.appKey || `${app.profileId || 'current'}:${app.packageName}:${app.componentName || app.packageName}`;
-                    const hasAnyIconPayload = Boolean(app.iconBase64 || app.fallbackIconBase64);
-                    const iconSource = failedIconPkgs[appKey] ? undefined : (app.iconBase64 || app.fallbackIconBase64);
-                    if (iconSource) {
-                      return <img
-                        src={iconSource}
-                        alt={app.name}
-                        onError={(event) => {
-                          const fallback = app.fallbackIconBase64;
-                          if (fallback && event.currentTarget.src !== fallback) event.currentTarget.src = fallback;
-                          else setFailedIconPkgs((prev) => (prev[appKey] ? prev : { ...prev, [appKey]: true }));
-                        }}
-                        className="w-7 h-7 rounded-lg object-cover shrink-0 border border-white/60 bg-white/80"
-                      />;
-                    }
-                    if (!nativeAppsHydrated) {
-                      return <div aria-label={`Đang tải icon ${app.name}`} className="w-7 h-7 rounded-lg border border-white/60 bg-slate-200/50 dark:bg-slate-700/50 animate-pulse" />;
-                    }
-                    if (hasAnyIconPayload) {
-                      return <div aria-label={`Icon ${app.name} không tải được`} className="w-7 h-7 rounded-lg border border-white/70 bg-slate-200/80 dark:bg-slate-700/80 flex items-center justify-center text-xs font-black text-slate-600 dark:text-slate-200">{String(app.name || app.packageName).slice(0, 1).toLocaleUpperCase()}</div>;
-                    }
-                    return <div aria-label={`Ứng dụng ${app.name} chưa có icon`} className="w-7 h-7 rounded-lg border border-white/70 bg-slate-200/80 dark:bg-slate-700/80 flex items-center justify-center text-[10px] font-black text-slate-600 dark:text-slate-200">APP</div>;
-                  })()}
+                  {app.iconBase64 && !failedIconPkgs[app.packageName] ? (
+                    <img
+                      src={app.iconBase64}
+                      alt={app.name}
+                      onError={() =>
+                        setFailedIconPkgs((prev) => ({ ...prev, [app.packageName]: true }))
+                      }
+                      className="w-7 h-7 rounded-lg object-cover shrink-0 border border-white/60 bg-white/80"
+                    />
+                  ) : (
+                    <Icon3D
+                      name={app.category === 'bank' ? 'bank' : app.packageName.includes('zalo') ? 'zalo' : 'notifications'}
+                      size={28}
+                    />
+                  )}
                   <div className="min-w-0">
                     <p className="text-sm font-bold truncate">{app.name}</p>
-                    <p className="text-[11px] font-mono app-text-muted truncate">{app.packageName}{app.profileLabel ? ` · ${app.profileLabel}` : ''}{app.notificationTag ? ` · tag: ${app.notificationTag}` : ''}</p>
+                    <p className="text-[11px] font-mono app-text-muted truncate">{app.packageName}</p>
                   </div>
                 </div>
                 <span className="text-xs font-bold text-emerald-600 dark:text-emerald-300 shrink-0">
@@ -1052,23 +1018,15 @@ export const TabNotifications: React.FC<TabNotificationsProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="text-xs app-text-muted font-semibold min-w-0 flex-1 space-y-1">
-              {weather?.error ? (
-                <p className="text-rose-600 dark:text-rose-300">{weather.error}</p>
-              ) : weather ? (
-                <>
-                  <p>{weather.city}: {weather.tempC}°C · {weather.condition}</p>
-                  <p className="text-[10px] font-medium">Cập nhật trực tiếp lúc {new Date(weather.fetchedAt || weather.checkedAt).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit', second: '2-digit' })} · {weather.sourceName || 'Open-Meteo'} · HTTP {weather.requestStatus ?? '—'}</p>
-                </>
-              ) : 'Sẵn sàng kiểm tra thời tiết GPS.'}
-            </div>
+            <p className="text-xs app-text-muted font-semibold min-w-0 flex-1">
+              {weather ? `${weather.city}: ${weather.tempC}°C · ${weather.condition}` : 'Sẵn sàng kiểm tra thời tiết GPS.'}
+            </p>
             <button
               type="button"
               onClick={onTriggerRainAlert}
-              disabled={weatherLoading}
-              className="btn-glass-3d min-h-[42px] px-4 text-xs font-bold cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-60 disabled:cursor-wait"
+              className="btn-glass-3d min-h-[42px] px-4 text-xs font-bold cursor-pointer whitespace-nowrap shrink-0"
             >
-              {weatherLoading ? 'Đang lấy dữ liệu...' : weather?.error ? 'Thử lại' : 'Kiểm tra thời tiết'}
+              Kiểm tra thời tiết
             </button>
           </div>
           {weather?.officialAlerts && weather.officialAlerts.length > 0 && (
@@ -1080,9 +1038,6 @@ export const TabNotifications: React.FC<TabNotificationsProps> = ({
                 </p>
               ))}
             </div>
-          )}
-          {weather && !weather.error && !weather.fishing && (
-            <p className="text-[10px] app-text-muted">Chưa đủ dữ liệu áp suất theo giờ để tính xu hướng và điểm câu cá; không tự ước lượng điểm.</p>
           )}
           {weather?.fishing && (
             <div className="rounded-xl border border-cyan-400/50 bg-cyan-500/10 p-3 space-y-1">
@@ -1104,21 +1059,15 @@ export const TabNotifications: React.FC<TabNotificationsProps> = ({
       </div>
 
       {/* App Scanner Modal with 3D Glass Checkboxes */}
-      {pickerOpen && typeof document !== 'undefined' && createPortal((
+      {pickerOpen && (
         <div
-          data-no-tab-swipe="true"
-          className="fixed inset-0 z-[2147483000] bg-slate-900/50 backdrop-blur-md flex items-center justify-center overflow-y-auto overscroll-contain p-4 pointer-events-auto"
-          style={{ touchAction: 'pan-y' }}
-          onTouchStartCapture={(event) => event.stopPropagation()}
-          onTouchMoveCapture={(event) => event.stopPropagation()}
-          onTouchEndCapture={(event) => event.stopPropagation()}
+          className="fixed inset-0 z-[10000] bg-slate-900/50 backdrop-blur-md flex items-center justify-center p-4 pointer-events-auto"
           onClick={closeAppPicker}
           role="presentation"
         >
           <div
             className="app-card max-w-lg w-full p-5 space-y-4 shadow-2xl relative isolate max-h-[88dvh] overflow-hidden flex flex-col"
             role="dialog"
-            data-no-tab-swipe="true"
             aria-modal="true"
             aria-label="Quét app thật trên máy và app hệ thống"
             onClick={(event) => event.stopPropagation()}
@@ -1162,17 +1111,12 @@ export const TabNotifications: React.FC<TabNotificationsProps> = ({
                 <span>Đang quét PackageManager trên thiết bị...</span>
               </div>
             ) : (
-              <div
-                data-no-tab-swipe="true"
-                className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain space-y-2.5 pr-1"
-                style={{ touchAction: 'pan-y', WebkitOverflowScrolling: 'touch' }}
-              >
+              <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain space-y-2.5 pr-1">
                 {visibleDraftApps.map((app) => (
                   <InstalledAppPickerRow
-                    key={app.appKey || `${app.profileId || 'current'}:${app.packageName}:${app.componentName || app.packageName}`}
+                    key={`${app.profileId || 'current'}:${app.packageName}`}
                     app={app}
-                    failedIcon={Boolean(failedIconPkgs[app.appKey || `${app.profileId || 'current'}:${app.packageName}:${app.componentName || app.packageName}`])}
-                    iconPending={!nativeAppsHydrated}
+                    failedIcon={Boolean(failedIconPkgs[app.packageName])}
                     onToggle={handleToggleDraftApp}
                     onIconError={handleIconError}
                   />
@@ -1206,7 +1150,7 @@ export const TabNotifications: React.FC<TabNotificationsProps> = ({
             </div>
           </div>
         </div>
-      ), document.body)}
+      )}
     </div>
   );
 };

@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { WeatherState } from '../types/app';
 import { subscribeFloatingToast } from '../services/toastBus';
-import { registerBackModalHandler } from '../utils/backNavigation';
 
 interface DynamicWeatherIslandProps {
   enabled: boolean;
@@ -38,11 +37,6 @@ export const DynamicWeatherIsland: React.FC<DynamicWeatherIslandProps> = ({
     : rainAlertMessage || '';
 
   useEffect(() => subscribeFloatingToast((toast) => setHasAppToast(Boolean(toast))), []);
-
-  useEffect(() => {
-    if (!expanded) return;
-    return registerBackModalHandler('dynamic-weather-expanded', () => { setExpanded(false); return true; });
-  }, [expanded]);
 
   // Weather/status capsule is transient: show for five seconds, then leave the camera area clear.
   useEffect(() => {

@@ -107,8 +107,10 @@ export function buildOfficialExternalOptions(
   return options;
 }
 
-export async function openMediaExternalOption(option: MediaExternalOption): Promise<boolean> {
-  if (!option?.url) return false;
+export async function openMediaExternalOptionWithStatus(
+  option: MediaExternalOption
+): Promise<{ opened: boolean; pendingUnlock: boolean }> {
+  if (!option?.url) return { opened: false, pendingUnlock: false };
   if (isNativeAndroid() && (option.id === 'youtube' || option.id === 'youtube_music')) {
     const vidMatch = option.url.match(/[?&]v=([a-zA-Z0-9_-]{11})/);
     const qMatch = option.url.match(/[?&](?:search_query|q)=([^&]+)/);
@@ -121,22 +123,27 @@ export async function openMediaExternalOption(option: MediaExternalOption): Prom
         query = qMatch[1];
       }
     }
-    const openedYt = await nativeOpenYouTubeMedia({
+    const nativeResult = await nativeOpenYouTubeMedia({
       videoId: videoId || undefined,
       query: query || undefined,
       url: option.url,
     });
-    if (openedYt) return true;
+    if (nativeResult.opened) return nativeResult;
   }
   if (option.url.startsWith('https://') || option.url.startsWith('http://')) {
     const opened = await nativeOpenExternalUrl(option.url);
-    if (opened) return true;
+    if (opened) return { opened: true, pendingUnlock: false };
   }
   if (option.androidAppQuery) {
     const res = await nativeOpenApp(option.androidAppQuery);
-    return res.opened;
+    return { opened: Boolean(res.opened), pendingUnlock: false };
   }
-  return false;
+  return { opened: false, pendingUnlock: false };
+}
+
+export async function openMediaExternalOption(option: MediaExternalOption): Promise<boolean> {
+  const result = await openMediaExternalOptionWithStatus(option);
+  return result.opened;
 }
 
 async function fetchJsonWithTimeout<T>(url: string, timeoutMs = 10000): Promise<T | null> {

@@ -24,19 +24,11 @@ export function hasOpenBackModal(): boolean {
 export function tryHandleTopModalBack(): boolean {
   while (modalBackStack.length > 0) {
     const top = modalBackStack[modalBackStack.length - 1];
-    let handled = false;
-    try {
-      handled = top.close();
-    } catch {
-      // A failed modal cleanup must never trap Android Back or block app exit.
-      handled = false;
+    const handled = top.close();
+    if (handled) {
+      return true;
     }
-    if (handled) return true;
-
-    // A callback may already unregister/reorder itself. Remove only the same
-    // handler instead of blindly popping another modal from the stack.
-    const currentIndex = modalBackStack.findIndex((item) => item.id === top.id);
-    if (currentIndex >= 0) modalBackStack.splice(currentIndex, 1);
+    modalBackStack.pop();
   }
   return false;
 }
