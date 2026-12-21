@@ -2088,7 +2088,7 @@ public class ViLuongBridgePlugin extends Plugin {
                 }
 
                 // Enumerate every user profile the public LauncherApps API exposes.
-                // Use UserHandle.getIdentifier(); never parse UserHandle.toString().
+                // Resolve profile identity through the SDK-safe UserHandle compatibility helper.
                 try {
                     LauncherApps launcherApps = (LauncherApps) ctx.getSystemService(Context.LAUNCHER_APPS_SERVICE);
                     if (launcherApps != null) {
@@ -2097,7 +2097,7 @@ public class ViLuongBridgePlugin extends Plugin {
                             accessibleProfileCount = profiles.size();
                             for (UserHandle profile : profiles) {
                                 if (profile == null) continue;
-                                final int profileId = profile.getIdentifier();
+                                final int profileId = AndroidUserProfileCompat.getIdentifier(profile, currentProfileId);
                                 final String profileLabel = profileId == currentProfileId
                                     ? "Hồ sơ hiện tại" : "Ứng dụng kép · hồ sơ " + profileId;
                                 try {
@@ -2238,7 +2238,7 @@ public class ViLuongBridgePlugin extends Plugin {
                                 if (launcherDrawable == null) launcherDrawable = launcherInfo.getIcon(0);
                                 if (launcherDrawable != null) {
                                     iconBase64 = MonitoredAppIconCache.cacheLauncherIcon(
-                                        ctx, profileId, pkg, appInfo.lastUpdateTime, launcherDrawable);
+                                        ctx, profileId, pkg, MonitoredAppIconCache.getPackageCacheVersion(pm, pkg), launcherDrawable);
                                 }
                             } catch (Throwable launcherIconError) {
                                 Log.w("ViLuongApps", "Launcher icon unavailable for " + identity, launcherIconError);

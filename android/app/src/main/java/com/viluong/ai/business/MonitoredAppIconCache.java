@@ -36,19 +36,7 @@ public final class MonitoredAppIconCache {
             return "";
         }
 
-        long versionCode = 0L;
-        try {
-            PackageInfo packageInfo = packageManager.getPackageInfo(appInfo.packageName, 0);
-            if (packageInfo != null) {
-                if (android.os.Build.VERSION.SDK_INT >= 28) {
-                    versionCode = packageInfo.getLongVersionCode();
-                } else {
-                    versionCode = packageInfo.versionCode;
-                }
-            }
-        } catch (Throwable ignored) { }
-
-        long cacheVersion = appInfo.lastUpdateTime > 0L ? appInfo.lastUpdateTime : versionCode;
+        long cacheVersion = getPackageCacheVersion(packageManager, appInfo.packageName);
         String cached = readDataUri(cacheFile(context, profileId, appInfo.packageName, cacheVersion));
         if (!cached.isEmpty()) return cached;
 
@@ -70,10 +58,27 @@ public final class MonitoredAppIconCache {
         return readDataUri(cacheFile(context, profileId, appInfo.packageName, 0L));
     }
 
+    /**
+     * ApplicationInfo does not expose lastUpdateTime. That timestamp belongs to
+     * PackageInfo; use it when available and fall back to the package version.
+     */
+    public static long getPackageCacheVersion(PackageManager packageManager, String packageName) {
+        if (packageManager == null || packageName == null || packageName.trim().isEmpty()) return 0L;
+        try {
+            PackageInfo packageInfo = packageManager.getPackageInfo(packageName, 0);
+            if (packageInfo == null) return 0L;
+            if (packageInfo.lastUpdateTime > 0L) return packageInfo.lastUpdateTime;
+            if (android.os.Build.VERSION.SDK_INT >= 28) return packageInfo.getLongVersionCode();
+            return packageInfo.versionCode;
+        } catch (Throwable ignored) {
+            return 0L;
+        }
+    }
+
     public static String cacheLauncherIcon(
-            Context context, int profileId, String packageName, long lastUpdateTime, Drawable drawable) {
-        if (lastUpdateTime <= 0L) return "";
-        return writeDrawable(context, profileId, packageName, lastUpdateTime, drawable);
+            Context context, int profileId, String packageName, long cacheVersion, Drawable drawable) {
+        if (cacheVersion <= 0L) return "";
+        return writeDrawable(context, profileId, packageName, cacheVersion, drawable);
     }
 
     public static String cacheNotificationIcon(

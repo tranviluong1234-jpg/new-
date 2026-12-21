@@ -172,7 +172,7 @@ public class NotificationReaderService extends NotificationListenerService {
             if (!isDiagnosticWorkSource(pkg + " " + title + " " + body)) return;
             JSONObject raw = new JSONObject();
             raw.put("packageName", pkg);
-            raw.put("profileId", sbn.getUser() != null ? sbn.getUser().getIdentifier() : Math.max(0, android.os.Process.myUid() / 100000));
+            raw.put("profileId", AndroidUserProfileCompat.getIdentifier(sbn.getUser(), Math.max(0, android.os.Process.myUid() / 100000)));
             raw.put("notificationTag", sbn.getTag() == null ? "" : sbn.getTag());
             raw.put("notifId", sbn.getId());
             raw.put("postTime", sbn.getPostTime());
@@ -1099,7 +1099,7 @@ public class NotificationReaderService extends NotificationListenerService {
         try {
             UserHandle user = sbn.getUser();
             int currentProfileId = Math.max(0, android.os.Process.myUid() / 100000);
-            int profileId = user != null ? user.getIdentifier() : currentProfileId;
+            int profileId = AndroidUserProfileCompat.getIdentifier(user, currentProfileId);
             if (profileId < 0) profileId = currentProfileId;
             Context profileContext = this;
             if (user != null && profileId != currentProfileId) {
@@ -1216,8 +1216,7 @@ public class NotificationReaderService extends NotificationListenerService {
         recordRawNotificationIntake(sbn);
 
         int currentProfileId = Math.max(0, android.os.Process.myUid() / 100000);
-        int notificationProfileId = sbn.getUser() != null
-            ? sbn.getUser().getIdentifier() : currentProfileId;
+        int notificationProfileId = AndroidUserProfileCompat.getIdentifier(sbn.getUser(), currentProfileId);
         if (notificationProfileId < 0) notificationProfileId = currentProfileId;
         String notificationTag = sbn.getTag() == null ? "" : sbn.getTag();
         Notification notification = sbn.getNotification();
