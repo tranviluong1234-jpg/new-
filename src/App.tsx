@@ -1,5 +1,5 @@
 import { App as CapacitorApp } from '@capacitor/app';
-import { classifyTabSwipeAxis, shouldCommitTabSwipe } from './utils/tabSwipeGesture';
+import { shouldCommitTabSwipe } from './utils/tabSwipeGesture';
 import { Geolocation } from '@capacitor/geolocation';
 import { SplashScreen } from '@capacitor/splash-screen';
 import React, { useEffect, useRef, useState } from 'react';
@@ -628,11 +628,9 @@ export default function App() {
     if (main) main.style.transform = `translate3d(${clamped}px, 0, 0)`;
   };
 
-  const TAB_SWIPE_THRESHOLD_RATIO = 0.22;
-  const TAB_SWIPE_VELOCITY_PX_PER_MS = 0.35;
-  const TAB_SWIPE_AXIS_SLOPE = 1.25;
-  const TAB_SWIPE_AXIS_DEADZONE_PX = 10;
-  const SYSTEM_EDGE_GUARD_PX = 24;
+  const TAB_SWIPE_AXIS_SLOPE = 1.18;
+  const TAB_SWIPE_AXIS_DEADZONE_PX = 7;
+  const SYSTEM_EDGE_GUARD_PX = 14;
 
   const [assistantVolumeHydrated, setAssistantVolumeHydrated] = useState(false);
 
@@ -756,7 +754,7 @@ export default function App() {
     if (
       !target ||
       target.closest(
-        'input, textarea, select, button, [type="range"], [role="slider"], [role="scrollbar"], [role="dialog"], [aria-modal="true"], canvas, iframe, video, audio, .leaflet-container, .carousel, [data-carousel], [data-no-tab-swipe="true"], [data-horizontal-scroll="true"], [contenteditable="true"]'
+        'input, textarea, select, [type="range"], [role="slider"], [role="scrollbar"], [role="dialog"], [aria-modal="true"], canvas, iframe, video, audio, .leaflet-container, .carousel, [data-carousel], [data-no-tab-swipe="true"], [data-horizontal-scroll="true"], [contenteditable="true"]'
       ) ||
       hasDedicatedHorizontalScroller(target)
     ) {
@@ -784,8 +782,15 @@ export default function App() {
     const dx = touch.clientX - s.startX;
     const dy = touch.clientY - s.startY;
     if (s.locked === 'none') {
-      const axis = classifyTabSwipeAxis(dx, dy);
-      if (axis === 'none') return;
+      const absX = Math.abs(dx);
+      const absY = Math.abs(dy);
+      // Do not permanently classify a small initial diagonal movement as vertical.
+      // Wait for a clearer axis so ordinary hand jitter does not cancel tab navigation.
+      const horizontalIntent = absX >= TAB_SWIPE_AXIS_DEADZONE_PX &&
+        absX >= absY * TAB_SWIPE_AXIS_SLOPE;
+      const verticalIntent = absY >= 18 && absY >= absX * 1.55;
+      if (!horizontalIntent && !verticalIntent) return;
+      const axis = horizontalIntent ? 'x' : 'y';
       if (axis === 'x') {
         if (canHorizontalAncestorScroll(s.target, dx)) {
           resetSwipeGesture();

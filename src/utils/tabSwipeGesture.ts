@@ -1,9 +1,9 @@
 export type TabSwipeAxis = 'x' | 'y' | 'none';
 
-export const TAB_SWIPE_AXIS_DEADZONE_PX = 10;
-export const TAB_SWIPE_AXIS_SLOPE = 1.25;
-export const TAB_SWIPE_DISTANCE_RATIO = 0.22;
-export const TAB_SWIPE_VELOCITY_PX_PER_MS = 0.35;
+export const TAB_SWIPE_AXIS_DEADZONE_PX = 7;
+export const TAB_SWIPE_AXIS_SLOPE = 1.18;
+export const TAB_SWIPE_DISTANCE_RATIO = 0.16;
+export const TAB_SWIPE_VELOCITY_PX_PER_MS = 0.24;
 
 export function classifyTabSwipeAxis(dx: number, dy: number): TabSwipeAxis {
   const absX = Math.abs(dx);

@@ -268,16 +268,16 @@ public final class EmbeddedBrowserManager {
                     final float dx = event.getX() - tabSwipeStartX;
                     final float dy = event.getY() - tabSwipeStartY;
                     if (!tabSwipeAxisDecided
-                        && Math.max(Math.abs(dx), Math.abs(dy)) >= 10f) {
+                        && Math.max(Math.abs(dx), Math.abs(dy)) >= 8f * getResources().getDisplayMetrics().density) {
                         final float absDx = Math.abs(dx);
                         final float absDy = Math.abs(dy);
                         // Do not lock an ambiguous diagonal movement. Wait until one
                         // axis clearly wins so a slightly diagonal finger start cannot
                         // permanently disable a later horizontal tab swipe.
-                        if (absDx > absDy * 1.25f) {
+                        if (absDx >= 7f * getResources().getDisplayMetrics().density && absDx > absDy * 1.18f) {
                             tabSwipeAxisDecided = true;
                             tabSwipeAxisLocked = true;
-                        } else if (absDy > absDx * 1.25f) {
+                        } else if (absDy >= 18f * getResources().getDisplayMetrics().density && absDy > absDx * 1.55f) {
                             tabSwipeAxisDecided = true;
                             tabSwipeAxisLocked = false;
                         }
@@ -297,12 +297,12 @@ public final class EmbeddedBrowserManager {
                     final float velocity = Math.max(tabSwipePeakVelocity, finalVelocity);
                     final int width = Math.max(1, getWidth());
                     final float density = getResources().getDisplayMetrics().density;
-                    final float edgeGuard = 24f * density;
-                    final float distanceThreshold = width * 0.22f;
+                    final float edgeGuard = 14f * density;
+                    final float distanceThreshold = width * 0.16f;
                     if (tabSwipeAxisLocked
-                        && Math.abs(dx) >= 10f
-                        && (Math.abs(dx) >= distanceThreshold || velocity > 0.35f)
-                        && Math.abs(dx) > Math.abs(dy) * 1.25f
+                        && Math.abs(dx) >= 7f * density
+                        && (Math.abs(dx) >= distanceThreshold || velocity > 0.24f)
+                        && Math.abs(dx) > Math.abs(dy) * 1.18f
                         && tabSwipeStartX > edgeGuard && tabSwipeStartX < width - edgeGuard) {
                         final String swipeCheck = "window.__vlCanSwipeTabs ? window.__vlCanSwipeTabs(" + dx + ") : false";
                         evaluateJavascript(swipeCheck, value -> {

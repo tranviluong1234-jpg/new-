@@ -30,6 +30,23 @@ test('embedded browser allows tab swipes over links while protecting controls an
   assert.match(native, /video,audio,iframe/);
   assert.match(native, /overflowX==='auto'\|\|st\.overflowX==='scroll'/);
   assert.doesNotMatch(browser, /<section[\s\S]{0,180}data-no-tab-swipe="true"/);
-  assert.match(native, /if \(absDx > absDy \* 1\.25f\)/);
+  assert.match(native, /if \(absDx >= 7f \* getResources\(\)\.getDisplayMetrics\(\)\.density && absDx > absDy \* 1\.18f\)/);
   assert.match(native, /document\.addEventListener\('touchmove',[\s\S]*?passive:false/);
+});
+
+
+test('tab swipe is available across all tabs including buttons and links', () => {
+  const startBlock = app.slice(app.indexOf('const handleMainTouchStart'), app.indexOf('const handleMainTouchMove'));
+  assert.doesNotMatch(startBlock, /input, textarea, select, button/);
+  assert.match(app, /const verticalIntent = absY >= 18 && absY >= absX \* 1\.55/);
+  assert.match(app, /const horizontalIntent = absX >= TAB_SWIPE_AXIS_DEADZONE_PX/);
+  assert.match(app, /const SYSTEM_EDGE_GUARD_PX = 14/);
+  assert.match(app, /const TAB_SWIPE_AXIS_SLOPE = 1\.18/);
+});
+
+test('native WebView uses matching lower swipe thresholds and diagonal hysteresis', () => {
+  assert.match(native, /final float distanceThreshold = width \* 0\.16f/);
+  assert.match(native, /velocity > 0\.24f/);
+  assert.match(native, /final float edgeGuard = 14f \* density/);
+  assert.match(native, /absDy > absDx \* 1\.55f/);
 });

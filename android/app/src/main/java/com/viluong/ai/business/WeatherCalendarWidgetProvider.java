@@ -148,20 +148,17 @@ public class WeatherCalendarWidgetProvider extends AppWidgetProvider {
             }
             views.setInt(R.id.widget_root, "setBackgroundResource", background);
 
-            // Dedicated PendingIntent identity and explicit voice deep-link. The widget
-            // root retains its separate PendingIntent that only opens the home screen.
-            Intent mic = new Intent(context, MainActivity.class)
-                    .setAction(Intent.ACTION_VIEW)
-                    .setComponent(new ComponentName(context, MainActivity.class))
-                    .setData(android.net.Uri.parse("viluong://assistant/voice?voice_listen=1&source=widget_mic&id=" + id))
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP
-                            | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-            mic.putExtra(MainActivity.EXTRA_OPEN_ASSISTANT_VOICE, true);
-            mic.putExtra(MainActivity.EXTRA_VOICE_LISTEN, true);
-            mic.putExtra("trigger_source", "widget_mic");
-            mic.putExtra(MainActivity.EXTRA_WAKE_WORD_DETECTED, true);
-            mic.putExtra(MainActivity.EXTRA_ASSISTANT_TRIGGER, "widget_mic");
-            views.setOnClickPendingIntent(R.id.widget_mic, PendingIntent.getActivity(
+            // Start the native floating assistant directly from the widget tap.
+            // Do NOT target MainActivity: doing so launches the full app before the
+            // overlay can appear. A service PendingIntent keeps this flow native-only.
+            Intent mic = new Intent(context, FloatingBubbleService.class)
+                    .setAction(FloatingBubbleService.ACTION_START_WAKE_SESSION)
+                    .setData(android.net.Uri.parse("viluong://widget/mic/" + id));
+            mic.putExtra(FloatingBubbleService.EXTRA_TRIGGER, "widget_mic");
+            mic.putExtra(FloatingBubbleService.EXTRA_REMAINDER, "");
+            mic.putExtra(FloatingBubbleService.EXTRA_IS_LOCKED, false);
+            mic.putExtra(FloatingBubbleService.EXTRA_START_LISTENING, true);
+            views.setOnClickPendingIntent(R.id.widget_mic, PendingIntent.getService(
                     context, 4100 + id, mic, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
 
             Intent nextStyle = new Intent(context, WidgetActionReceiver.class).setAction(ACTION_NEXT_STYLE);
