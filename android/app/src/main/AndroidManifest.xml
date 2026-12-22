@@ -291,16 +291,6 @@
             </intent-filter>
         </receiver>
 
-        <!-- Additional 4x2 Liquid Glass home-screen widgets -->
-        <receiver android:name=".BusinessOverviewWidgetProvider" android:enabled="true" android:exported="true">
-            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
-            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_business_overview_info" />
-        </receiver>
-        <receiver android:name=".SmartAssistantWidgetProvider" android:enabled="true" android:exported="true">
-            <intent-filter><action android:name="android.appwidget.action.APPWIDGET_UPDATE" /></intent-filter>
-            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_smart_assistant_info" />
-        </receiver>
-
         <!-- Auto-start after reboot or app update -->
         <receiver
             android:name=".BootCompletedReceiver"

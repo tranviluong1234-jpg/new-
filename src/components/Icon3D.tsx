@@ -71,7 +71,7 @@ const PALETTE: Record<Icon3DName, { from: string; to: string; glow: string }> = 
   key: { from: '#fcd34d', to: '#d97706', glow: 'rgba(217, 119, 6, 0.4)' },
   battery: { from: '#4ade80', to: '#16a34a', glow: 'rgba(22, 163, 74, 0.42)' },
   volume: { from: '#818cf8', to: '#6366f1', glow: 'rgba(99, 102, 241, 0.4)' },
-  mic: { from: '#ff647c', to: '#dc143c', glow: 'rgba(220, 20, 60, 0.52)' },
+  mic: { from: '#e879f9', to: '#9333ea', glow: 'rgba(147, 51, 234, 0.45)' },
   speaker: { from: '#38bdf8', to: '#6366f1', glow: 'rgba(99, 102, 241, 0.4)' },
   phone: { from: '#4ade80', to: '#0d9488', glow: 'rgba(13, 148, 136, 0.4)' },
   address: { from: '#fb7185', to: '#dc2626', glow: 'rgba(220, 38, 38, 0.42)' },

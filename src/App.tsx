@@ -865,39 +865,6 @@ export default function App() {
   useEffect(() => saveStorageSafe('vl_orders', orders), [orders]);
   useEffect(() => saveStorageSafe('vl_customers', customers), [customers]);
   useEffect(() => saveStorageSafe('vl_inventory', inventory), [inventory]);
-
-  // Keep Android home-screen business widget derived from the current app state.
-  // Receivables are counted only for customers that still exist in the customer list,
-  // so deleted customers cannot remain visible through stale widget preferences.
-  useEffect(() => {
-    if (!isNativeAndroid()) return;
-    const activeCustomerOrders = orders.filter((order) => customers.some((customer) => {
-      const samePhone = normalizeVNPhone(customer.phone) &&
-        normalizeVNPhone(customer.phone) === normalizeVNPhone(order.phone);
-      const sameName = stripAccentsLower(customer.name || '') === stripAccentsLower(order.customerName || '');
-      return Boolean(samePhone || sameName);
-    }));
-    const activeDebt = activeCustomerOrders.reduce((sum, order) =>
-      sum + Math.max(0, Number(order.remainingAmount) || 0), 0);
-    const stockUnits = inventory.reduce((sum, item) => sum + Math.max(0, Number(item.stock) || 0), 0);
-    const bridge = getBridge();
-    void bridge?.updateBusinessHomeWidget?.({
-      orders: `${orders.length} đơn hàng`,
-      debt: formatVND(activeDebt),
-      stock: `${stockUnits} sản phẩm`,
-      footer: `Cập nhật tự động · ${new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })}`,
-    }).catch((error) => console.warn('[HomeWidget] Không thể đồng bộ dữ liệu kinh doanh:', error));
-
-    // The weather widget previously retained a manually cached customer reminder.
-    // Replace it from current live data every time orders/customers change, so a
-    // deleted customer can never remain displayed as owing money.
-    const debtReminder = activeDebt > 0
-      ? `Công nợ hiện tại: ${formatVND(activeDebt)}`
-      : 'Không có công nợ đang ghi nhận';
-    void bridge?.syncWeatherWidgetReminder?.({ text: debtReminder }).catch((error) =>
-      console.warn('[HomeWidget] Không thể đồng bộ nhắc công nợ:', error)
-    );
-  }, [orders, customers, inventory]);
   useEffect(() => saveStorageSafe('vl_settings', settings), [settings]);
   useEffect(() => saveStorageSafe('vl_saved_bank', savedBank), [savedBank]);
   useEffect(() => saveStorageSafe('vl_monitored_apps', apps), [apps]);
@@ -4616,7 +4583,7 @@ export default function App() {
         ref={bottomNavRef}
         style={{ position: 'fixed', left: 0, right: 0, bottom: 0 }}
         aria-hidden={keyboardOffset > 100}
-        className={`app-bottom-nav lg:hidden z-40 min-h-[78px] border-t rounded-t-[24px] shadow-[0_-8px_32px_rgba(79,70,229,0.16),inset_0_1.5px_1px_rgba(255,255,255,0.9)] px-[2px] pt-[5px] pb-[max(5px,env(safe-area-inset-bottom))] transition-transform duration-150 overflow-visible ${
+        className={`lg:hidden z-40 min-h-[78px] bg-white/80 text-slate-900 backdrop-blur-2xl border-t border-white/85 rounded-t-[24px] shadow-[0_-8px_32px_rgba(79,70,229,0.16),inset_0_1.5px_1px_rgba(255,255,255,0.9)] px-[2px] pt-[5px] pb-[max(5px,env(safe-area-inset-bottom))] transition-transform duration-150 overflow-visible ${
           keyboardOffset > 100 || (activeTab === 'web' && webNavHidden) ? 'translate-y-full pointer-events-none' : 'translate-y-0'
         }`}
       >
@@ -4639,7 +4606,7 @@ export default function App() {
                   key={tab.id}
                   type="button"
                   onClick={() => handleSelectTab(tab.id)}
-                  className={`app-bottom-tab-button app-bottom-tab-center ${active ? 'is-active' : ''} ${flexWeightClass} min-w-0 h-[70px] relative flex flex-col items-center justify-start pt-[6px] gap-[3px] px-[2px] rounded-2xl cursor-pointer transition-all duration-300 ${
+                  className={`${flexWeightClass} min-w-0 h-[70px] relative flex flex-col items-center justify-start pt-[6px] gap-[3px] px-[2px] rounded-2xl cursor-pointer transition-all duration-300 ${
                     active
                       ? 'bg-gradient-to-b from-purple-500/18 via-violet-500/12 to-fuchsia-400/18 border border-purple-400/75 shadow-[0_0_14px_rgba(126,34,206,0.34)]'
                       : 'border border-transparent hover:bg-white/40'
@@ -4663,8 +4630,8 @@ export default function App() {
                   <span
                     className={`text-[11px] leading-[1.06] tracking-[-0.03em] text-center whitespace-nowrap ${
                       active
-                        ? 'app-bottom-tab-label is-active font-bold'
-                        : 'app-bottom-tab-label font-semibold'
+                        ? 'font-bold text-[#581c87]'
+                        : 'font-semibold text-slate-800'
                     }`}
                   >
                     {tab.label}
@@ -4678,7 +4645,7 @@ export default function App() {
                 key={tab.id}
                 type="button"
                 onClick={() => handleSelectTab(tab.id)}
-                className={`app-bottom-tab-button ${active ? 'is-active' : ''} ${flexWeightClass} min-w-0 h-[70px] flex flex-col items-center justify-start pt-[6px] gap-[3px] px-[2px] rounded-2xl cursor-pointer transition-all duration-300 ${
+                className={`${flexWeightClass} min-w-0 h-[70px] flex flex-col items-center justify-start pt-[6px] gap-[3px] px-[2px] rounded-2xl cursor-pointer transition-all duration-300 ${
                   active
                     ? 'bg-gradient-to-b from-purple-500/20 via-violet-500/15 to-fuchsia-400/20 backdrop-blur-md border border-purple-400/80 shadow-[0_0_16px_rgba(126,34,206,0.42),inset_0_1px_1px_rgba(255,255,255,0.85)]'
                     : 'border border-transparent hover:bg-white/40'
@@ -4700,8 +4667,8 @@ export default function App() {
                 <span
                   className={`text-[11px] tracking-[-0.035em] leading-[1.06] text-center whitespace-normal break-words max-w-full ${
                     active
-                      ? 'app-bottom-tab-label is-active font-bold'
-                      : 'app-bottom-tab-label font-semibold'
+                      ? 'font-bold text-[#581c87]'
+                      : 'font-semibold text-slate-800'
                   }`}
                 >
                   {tab.label}

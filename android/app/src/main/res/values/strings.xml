@@ -3,7 +3,6 @@
 
     <!-- Application -->
     <string name="app_name">VĨ LƯƠNG Ai BUSINESS</string>
-    <string name="widget_weather_calendar_description">Widget thời gian, thời tiết và âm lịch Vĩ Lương</string>
     <string name="title_activity_main">VĨ LƯƠNG Ai BUSINESS</string>
     <string name="package_name">com.viluong.ai.business</string>
     <string name="custom_url_scheme">com.viluong.ai.business</string>

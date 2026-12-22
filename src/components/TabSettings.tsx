@@ -140,6 +140,7 @@ import { FilePrintModal } from './FilePrintModal';
 import { GoogleDriveSyncPanel } from './GoogleDriveSyncPanel';
 import { Icon3D } from './Icon3D';
 import { LiquidToggle } from './LiquidControls';
+import { WeatherCalendarWidgetPicker } from './WeatherCalendarWidgetPicker';
 
 interface AiProviderStatusItem {
   id: string;
@@ -1056,10 +1057,13 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
     reader.readAsText(file);
   };
 
-  const themes: Array<{ id: ThemeId; name: string; english: string; desc: string; preview: string }> = [
-    { id: 'white', name: 'Trắng ngọc trai', english: 'White Glass', desc: 'Kính trắng sáng, trong trẻo và sang trọng', preview: 'theme-preview-white' },
-    { id: 'silver', name: 'Xám bạc', english: 'Silver Glass', desc: 'Kính bạc kim loại, dịu mắt và hiện đại', preview: 'theme-preview-silver' },
-    { id: 'sky', name: 'Xanh da trời', english: 'Sky Glass', desc: 'Kính xanh mát, sáng và nhẹ nhàng', preview: 'theme-preview-sky' },
+  const themes: Array<{ id: ThemeId; name: string; desc: string; preview: string }> = [
+    { id: 'white', name: 'White Glass', desc: 'Kính trắng sáng, phản quang cao', preview: 'bg-gradient-to-br from-white via-slate-50 to-blue-100 border-white' },
+    { id: 'silver', name: 'Silver Glass', desc: 'Kính bạc kim loại, ánh xám inox', preview: 'bg-gradient-to-br from-slate-200 via-slate-100 to-white border-white' },
+    { id: 'sky', name: 'Sky Glass', desc: 'Kính xanh da trời, chuyển sắc xanh tím', preview: 'bg-gradient-to-br from-violet-200 to-sky-200 border-white' },
+    { id: 'liquid', name: 'Liquid Glass 3D', desc: 'Kính lỏng thủy tinh mặc định', preview: 'bg-gradient-to-br from-purple-200 via-sky-100 to-white border-white' },
+    { id: 'cobalt', name: 'Kính Xanh Đêm', desc: 'Tối sang trọng, dịu mắt', preview: 'bg-gradient-to-br from-indigo-950 to-blue-900 border-blue-400' },
+    { id: 'frosted', name: 'Viền Sáng Thủy Tinh', desc: 'Kính mờ phản quang tối', preview: 'bg-gradient-to-br from-slate-900 to-indigo-950 border-sky-300/70' },
   ];
 
   return (
@@ -3756,14 +3760,14 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
             <div className="flex items-center gap-3">
               <Icon3D name="palette" size={48} />
               <div>
-                <h2 className="text-base font-extrabold">Cài đặt giao diện – 3 chủ đề Liquid Glass</h2>
-                <p className="text-xs app-text-muted">Đổi màu khung, chữ, ô nhập liệu và thanh 9 tab toàn ứng dụng</p>
+                <h2 className="text-base font-extrabold">Giao diện hiển thị (6 chế độ Kính Lỏng)</h2>
+                <p className="text-xs app-text-muted">Chọn sắc độ thủy tinh theo ánh sáng môi trường</p>
               </div>
             </div>
 
-            <div className="grid grid-cols-3 gap-2.5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               {themes.map((t) => {
-                const active = settings.theme === t.id || (t.id === 'white' && settings.theme === 'liquid');
+                const active = settings.theme === t.id;
                 return (
                   <button
                     key={t.id}
@@ -3776,43 +3780,25 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
                         message: `Đã đổi sang giao diện ${t.name}`,
                       });
                     }}
-                    className={`theme-choice p-3 sm:p-4 text-left flex flex-col gap-3 cursor-pointer min-w-0 ${active ? 'is-selected' : ''}`}
+                    className={`p-3 rounded-2xl border text-left flex items-center gap-3 cursor-pointer transition-all duration-300 active:scale-95 ${
+                      active
+                        ? 'bg-gradient-to-r from-blue-500/20 to-purple-500/20 border-white ring-2 ring-purple-400/50 shadow-md'
+                        : 'app-card-muted'
+                    }`}
                   >
-                    <div className={`w-full h-16 sm:h-20 rounded-2xl border border-white/90 shadow-inner ${t.preview} relative overflow-hidden`}>
-                      <div className="absolute inset-x-3 top-3 h-5 rounded-full bg-white/65 border border-white/90 shadow-sm" />
-                      <div className="absolute left-3 bottom-3 w-1/2 h-2 rounded-full bg-white/85" />
-                      {active && <span className="absolute right-2 top-2 w-6 h-6 rounded-full bg-gradient-to-br from-violet-500 to-fuchsia-600 text-white flex items-center justify-center shadow-lg"><Check size={15} strokeWidth={3} /></span>}
-                    </div>
+                    <div className={`w-10 h-10 rounded-xl border shrink-0 shadow-sm ${t.preview}`} />
                     <div className="min-w-0">
-                      <p className="text-sm font-extrabold truncate">{t.name}</p>
-                      <p className="text-[11px] font-bold app-text-muted truncate">{t.english}</p>
-                      <p className="text-[10px] app-text-muted leading-snug">{t.desc}</p>
+                      <p className="text-xs font-extrabold truncate">{t.name}</p>
+                      <p className="text-[11px] app-text-muted truncate">{t.desc}</p>
                     </div>
                   </button>
                 );
               })}
             </div>
+          </div>
 
-            <div className="app-card-muted p-4 space-y-3">
-              <div className="flex items-center gap-2">
-                <Icon3D name="palette" size={32} />
-                <div>
-                  <p className="text-sm font-extrabold">Xem trước khung giao diện</p>
-                  <p className="text-[11px] app-text-muted">Màu khung, chữ và nút thay đổi theo chủ đề đang chọn.</p>
-                </div>
-              </div>
-              <div className="app-input p-3 space-y-2">
-                <label className="block text-xs font-bold">Ví dụ khung nhập giá bán</label>
-                <div className="flex items-center gap-2">
-                  <Icon3D name="cash" size={32} />
-                  <span className="text-lg font-extrabold tabular-nums">5.500.000 đ</span>
-                </div>
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                <div className="rounded-2xl px-3 py-2.5 text-center text-sm font-extrabold text-white bg-gradient-to-b from-emerald-400 to-green-600 border border-white/90 shadow-lg">✓ Đã lưu</div>
-                <div className="btn-glass-danger px-3 py-2.5 text-center text-sm font-extrabold">▤ Xóa</div>
-              </div>
-            </div>
+          <div className="app-card p-5 space-y-3">
+            <WeatherCalendarWidgetPicker />
           </div>
 
           <div className="app-card p-5 space-y-3">
