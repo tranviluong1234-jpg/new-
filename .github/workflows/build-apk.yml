@@ -173,6 +173,76 @@ jobs:
           test -d node_modules
           echo "Dependencies installed from committed bun.lock."
 
+      - name: Validate all three Liquid Glass home-screen widgets
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PYWIDGET'
+          import pathlib
+          import xml.etree.ElementTree as ET
+
+          root = pathlib.Path('.')
+          manifest = ET.parse(root / 'android/app/src/main/AndroidManifest.xml').getroot()
+          android_name = '{http://schemas.android.com/apk/res/android}name'
+          android_id = '{http://schemas.android.com/apk/res/android}id'
+          android_resource = '{http://schemas.android.com/apk/res/android}resource'
+          expected = {
+              '.WeatherCalendarWidgetProvider': ('@xml/weather_calendar_widget_info', 'weather_calendar_widget_info.xml'),
+              '.BusinessDashboardWidgetProvider': ('@xml/widget_business_dashboard_info', 'widget_business_dashboard_info.xml'),
+              '.AssistantTodayWidgetProvider': ('@xml/widget_assistant_today_info', 'widget_assistant_today_info.xml'),
+          }
+          receivers = [node for node in manifest.findall('.//receiver')]
+          for provider, (resource, xml_name) in expected.items():
+              matches = [node for node in receivers if node.attrib.get(android_name) == provider]
+              if len(matches) != 1:
+                  raise SystemExit(f'Missing or duplicate widget receiver: {provider}')
+              metadata = matches[0].find('meta-data')
+              if metadata is None or metadata.attrib.get(android_resource) != resource:
+                  raise SystemExit(f'Invalid appwidget metadata for {provider}')
+              ET.parse(root / 'android/app/src/main/res/xml' / xml_name)
+
+          layouts = {
+              'widget_home_weather.xml': ['widget_root', 'widget_time', 'widget_solar', 'widget_lunar', 'widget_weather_icon', 'widget_weather', 'widget_weather_location', 'widget_mic'],
+              'widget_business_dashboard.xml': ['business_widget_root', 'business_widget_orders', 'business_widget_debt', 'business_widget_inventory', 'business_widget_mic'],
+              'widget_assistant_today.xml': ['assistant_widget_root', 'assistant_widget_count', 'assistant_widget_task1', 'assistant_widget_task2', 'assistant_widget_task3', 'assistant_widget_mic'],
+          }
+          for filename, required_ids in layouts.items():
+              tree = ET.parse(root / 'android/app/src/main/res/layout' / filename)
+              ids = {node.attrib.get(android_id) for node in tree.iter()}
+              missing = [item for item in required_ids if f'@+id/{item}' not in ids]
+              if missing:
+                  raise SystemExit(f'{filename} missing ids: {missing}')
+
+          for java_file in [
+              'android/app/src/main/java/com/viluong/ai/business/HomeScreenWidgetDataStore.java',
+              'android/app/src/main/java/com/viluong/ai/business/BusinessDashboardWidgetProvider.java',
+              'android/app/src/main/java/com/viluong/ai/business/AssistantTodayWidgetProvider.java',
+          ]:
+              if not (root / java_file).is_file():
+                  raise SystemExit(f'Missing widget implementation: {java_file}')
+
+          app_source = (root / 'src/App.tsx').read_text(encoding='utf-8')
+          bridge_source = (root / 'android/app/src/main/java/com/viluong/ai/business/ViLuongBridgePlugin.java').read_text(encoding='utf-8')
+          receiver_source = (root / 'android/app/src/main/java/com/viluong/ai/business/WidgetActionReceiver.java').read_text(encoding='utf-8')
+          settings_source = (root / 'src/components/TabSettings.tsx').read_text(encoding='utf-8')
+          theme_source = (root / 'src/index.css').read_text(encoding='utf-8')
+          required_hooks = [
+              ('app-state widget snapshot sync', 'syncHomeScreenWidgetData' in app_source and '[orders, customers, inventory, calendarReminders, weather]' in app_source),
+              ('native widget pin bridge', 'requestPinHomeWidget' in bridge_source),
+              ('widget microphone action route', 'ACTION_MIC' in receiver_source and 'startWakeSession' in receiver_source),
+              ('Settings widget controls', 'HomeScreenWidgetsPicker' in settings_source),
+              ('White/Silver/Sky themes', all(token in settings_source for token in ["id: 'white'", "id: 'silver'", "id: 'sky'"])),
+              ('rounded app navigation', 'rounded-[27px]' in (root / 'src/App.tsx').read_text(encoding='utf-8')),
+          ]
+          for label, passed in required_hooks:
+              if not passed:
+                  raise SystemExit(f'Missing required integration: {label}')
+          for theme_class in ['.theme-white', '.theme-silver', '.theme-sky']:
+              if theme_class not in theme_source:
+                  raise SystemExit(f'Missing app theme CSS: {theme_class}')
+          print('PASS: 3 widget providers, metadata, layouts, pin/mic actions, live data sync, and app themes are declared.')
+          PYWIDGET
+
       - name: Type-check & build web bundle
         env:
           VITE_FIREBASE_API_KEY: ${{ secrets.VITE_FIREBASE_API_KEY || vars.VITE_FIREBASE_API_KEY || 'AIzaSyAM7B07_Rvbl6Zu-r7P99T5um7_eM9JaRI' }}

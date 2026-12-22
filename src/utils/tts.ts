@@ -161,18 +161,42 @@ const WEB_VOICE_CACHE_NAME = 'vl-voice-personas-v1';
 const WEB_DOWNLOADED_KEY = 'vl_downloaded_voices_web_v1';
 let activeAudioEl: HTMLAudioElement | null = null;
 
-function pickVietnameseVoice(preferredVoiceName?: string): SpeechSynthesisVoice | null {
+function detectSpeechLanguage(text: string): string {
+  const value = String(text || '');
+  if (/[\uAC00-\uD7AF]/.test(value)) return 'ko-KR';
+  if (/[\u3040-\u30FF]/.test(value)) return 'ja-JP';
+  if (/[\u0E00-\u0E7F]/.test(value)) return 'th-TH';
+  if (/[\u0600-\u06FF]/.test(value)) return 'ar-SA';
+  if (/[\u0400-\u04FF]/.test(value)) return 'ru-RU';
+  if (/[\u0370-\u03FF]/.test(value)) return 'el-GR';
+  if (/[\u3400-\u9FFF]/.test(value)) {
+    return /[體會產業製鞋國際資訊電話時間開關讀聽說話語氣歡樂門後發現為與這個們學習機關線網絡聯繫服務廣東龍風雲臺灣專業品質號碼點擊訂單庫存]/.test(value)
+      ? 'zh-TW'
+      : 'zh-CN';
+  }
+  if (/[ăâđêôơưáàảãạấầẩẫậắằẳẵặéèẻẽẹếềểễệíìỉĩịóòỏõọốồổỗộớờởỡợúùủũụứừửữựýỳỷỹỵ]/i.test(value)) {
+    return 'vi-VN';
+  }
+  if (/\b(hội|sản|xuất|giày|dép|việt|nam|xin|chào|cảm|ơn|trợ|lý|thông|báo)\b/i.test(value)) return 'vi-VN';
+  return 'en-US';
+}
+
+function pickVoiceForLanguage(language: string, preferredVoiceName?: string): SpeechSynthesisVoice | null {
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) return null;
   const voices = window.speechSynthesis.getVoices();
   if (!voices.length) return null;
+  const normalized = language.toLowerCase().replace('_', '-');
+  const base = normalized.split('-')[0];
   const cleanPref = (preferredVoiceName || '').trim();
   if (cleanPref) {
-    const exact = voices.find((v) => v.name === cleanPref);
+    const exact = voices.find((v) => v.name === cleanPref && v.lang.toLowerCase().startsWith(base));
     if (exact) return exact;
   }
   return (
-    voices.find((v) => v.lang.toLowerCase().includes('vi') && v.localService) ||
-    voices.find((v) => v.lang.toLowerCase().includes('vi')) ||
+    voices.find((v) => v.lang.toLowerCase().replace('_', '-').startsWith(normalized) && v.localService) ||
+    voices.find((v) => v.lang.toLowerCase().replace('_', '-').startsWith(normalized)) ||
+    voices.find((v) => v.lang.toLowerCase().startsWith(base) && v.localService) ||
+    voices.find((v) => v.lang.toLowerCase().startsWith(base)) ||
     null
   );
 }
@@ -573,8 +597,72 @@ export function splitTextIntoSpeechChunks(rawText: string, maxLen = 240): string
   return chunks;
 }
 
+interface SpeechLanguageChunk {
+  text: string;
+  language: string;
+}
+
+function splitTextIntoLanguageChunks(rawText: string, maxLength = 240): SpeechLanguageChunk[] {
+  const result: SpeechLanguageChunk[] = [];
+  let currentText = '';
+  let currentKind = '';
+  let currentLanguage = 'vi-VN';
+  const flush = () => {
+    if (!currentText.trim()) {
+      currentText = '';
+      return;
+    }
+    for (const chunk of splitTextIntoSpeechChunks(currentText, maxLength)) {
+      if (chunk.trim()) result.push({ text: chunk, language: currentLanguage });
+    }
+    currentText = '';
+  };
+  for (const char of Array.from(String(rawText || ''))) {
+    let kind = '';
+    let language = '';
+    if (/[\uAC00-\uD7AF]/u.test(char)) {
+      kind = 'hangul'; language = 'ko-KR';
+    } else if (/[\u3040-\u30FF]/u.test(char)) {
+      kind = 'kana'; language = 'ja-JP';
+    } else if (/[\u0E00-\u0E7F]/u.test(char)) {
+      kind = 'thai'; language = 'th-TH';
+    } else if (/[\u0600-\u06FF]/u.test(char)) {
+      kind = 'arabic'; language = 'ar-SA';
+    } else if (/[\u0400-\u04FF]/u.test(char)) {
+      kind = 'cyrillic'; language = 'ru-RU';
+    } else if (/[\u0370-\u03FF]/u.test(char)) {
+      kind = 'greek'; language = 'el-GR';
+    } else if (/[\u3400-\u9FFF]/u.test(char)) {
+      kind = 'han';
+      language = /[體會產業製鞋國際資訊電話時間開關讀聽說話語氣歡樂門後發現為與這個們學習機關線網絡聯繫服務廣東龍風雲臺灣專業品質號碼點擊訂單庫存]/u.test(char)
+        ? 'zh-TW' : 'zh-CN';
+    } else if (/[A-Za-zÀ-ỹ]/u.test(char)) {
+      kind = 'latin';
+      language = /[ăâđêôơưáàảãạấầẩẫậắằẳẵặéèẻẽẹếềểễệíìỉĩịóòỏõọốồổỗộớờởỡợúùủũụứừửữựýỳỷỹỵ]/iu.test(char)
+        ? 'vi-VN' : 'en-US';
+    }
+    if (!kind) {
+      currentText += char;
+      continue;
+    }
+    if (currentKind && kind !== currentKind) flush();
+    if (!currentKind || !currentText) {
+      currentKind = kind;
+      currentLanguage = language;
+    } else if (kind === 'han' && language === 'zh-TW') {
+      currentLanguage = 'zh-TW';
+    } else if (kind === 'latin' && language === 'vi-VN') {
+      currentLanguage = 'vi-VN';
+    }
+    currentText += char;
+  }
+  flush();
+  return result;
+}
+
 interface QueuedWebSpeechTask {
   chunks: string[];
+  chunkLanguages?: string[];
   chunkIndex: number;
   fullText: string;
   volume: number;
@@ -686,24 +774,45 @@ export function initNativeTtsStateListener(): void {
             const errMsg =
               data.error ||
               'Thiết bị chưa bật hoặc thiếu gói giọng nói tiếng Việt (Text-to-Speech).';
+            // JS-initiated speech has an entry containing the full sentence. Native
+            // lock-screen bubble replies may not have one, so use the failed native
+            // utterance text carried in the event as a one-chunk online fallback.
+            const fallbackSnippet = (entry?.snippet || data.text || '').trim();
+            const fallbackChannel = entry?.channel || channel;
+            const fallbackChannelAlreadyActive = activeSpeechChannel === fallbackChannel;
             if (
-              entry &&
-              entry.snippet &&
+              fallbackSnippet &&
               typeof navigator !== 'undefined' &&
               navigator.onLine &&
               getGlobalAssistantVolume() > 0
             ) {
               const runIdSnapshot = activeSpeechRunId;
-              void playChunkedOnlineAudioTts(entry.snippet, {
+              void playChunkedOnlineAudioTts(fallbackSnippet, {
                 volume: Math.min(1, Math.max(0, getGlobalAssistantVolume() / 100)),
                 rate: globalSpeechRate,
-                channel: entry.channel,
+                channel: fallbackChannel,
                 runId: runIdSnapshot,
                 directGoogleTranslate: true,
                 onStart: () => {
-                  if (!entry.started) {
-                    entry.started = true;
-                    entry.onStart?.();
+                  if (entry) {
+                    if (!entry.started) {
+                      entry.started = true;
+                      entry.onStart?.();
+                    }
+                  } else {
+                    activeSpeechChannel = fallbackChannel;
+                    updateRuntimeState({ isSpeaking: true, lastError: undefined });
+                    if (!fallbackChannelAlreadyActive) {
+                      if (fallbackChannel === 'notification') {
+                        audioTaskManager.beginNotificationSpeech(true);
+                      } else {
+                        audioTaskManager.beginAssistantSpeech(true);
+                      }
+                    }
+                    if (fallbackChannel === 'assistant' && activeNativeBubbleSessionId) {
+                      nativeUpdateFloatingBubbleState('speaking', fallbackSnippet.slice(0, 78), activeNativeBubbleSessionId);
+                    }
+                    setGlobalSelfAudioState({ isSpeakingOutput: true });
                   }
                 },
               }).then((playedOnline) => {
@@ -711,7 +820,19 @@ export function initNativeTtsStateListener(): void {
                   updateRuntimeState({ isSpeaking: false, lastError: errMsg });
                   audioTaskManager.reportError(errMsg);
                 }
-                entry.onEnd?.();
+                activeSpeechChannel = null;
+                if (fallbackChannel === 'notification') {
+                  audioTaskManager.endNotificationSpeech(true);
+                } else {
+                  audioTaskManager.endAssistantSpeech(true);
+                }
+                setGlobalSelfAudioState({ isSpeakingOutput: false });
+                if (!entry && fallbackChannel === 'assistant' && activeNativeBubbleSessionId) {
+                  const sid = activeNativeBubbleSessionId;
+                  activeNativeBubbleSessionId = null;
+                  nativeUpdateFloatingBubbleState('idle', '', sid);
+                }
+                entry?.onEnd?.();
               });
               return;
             }
@@ -997,14 +1118,15 @@ function pumpWebSpeechQueue(runId: number): void {
 
   try {
     const utterance = new SpeechSynthesisUtterance(chunkText);
-    utterance.lang = 'vi-VN';
+    const speechLanguage = task.chunkLanguages?.[task.chunkIndex] || detectSpeechLanguage(chunkText);
+    utterance.lang = speechLanguage;
     utterance.volume = task.volume;
     utterance.pitch = task.pitch;
     utterance.rate = task.rate;
 
-    const viVoice = pickVietnameseVoice(task.nativeVoiceName);
-    if (viVoice) {
-      utterance.voice = viVoice;
+    const languageVoice = pickVoiceForLanguage(speechLanguage, task.nativeVoiceName);
+    if (languageVoice) {
+      utterance.voice = languageVoice;
     }
 
     let didStart = false;
@@ -1055,7 +1177,7 @@ function pumpWebSpeechQueue(runId: number): void {
     window.speechSynthesis.speak(utterance);
 
     clearWebFallbackTimer();
-    const stallMs = isNativeAndroid() ? 480 : viVoice ? 3500 : 850;
+    const stallMs = isNativeAndroid() ? 480 : languageVoice ? 3500 : 850;
     webFallbackTimer = window.setTimeout(() => {
       if (runId !== activeSpeechRunId || didStart || handedOff) return;
       if (isNativeAndroid() && !window.speechSynthesis.speaking) {
@@ -1321,11 +1443,14 @@ export function speakVietnamese(
     return;
   }
 
-  const chunks = splitTextIntoSpeechChunks(cleanText, 240);
+  const languageChunks = splitTextIntoLanguageChunks(cleanText, 240);
+  const chunks = languageChunks.map((item) => item.text);
+  const chunkLanguages = languageChunks.map((item) => item.language);
   if (chunks.length === 0) return;
 
   pendingWebSpeechQueue.push({
     chunks,
+    chunkLanguages,
     chunkIndex: 0,
     fullText: cleanText,
     volume,

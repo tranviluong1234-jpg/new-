@@ -58,7 +58,7 @@ export const WeatherCalendarWidgetPicker: React.FC = () => {
     <section className="rounded-[24px] border border-white/45 bg-white/25 backdrop-blur-2xl p-3 space-y-3">
       <div className="flex items-center justify-between gap-2">
         <div><h3 className="text-sm font-extrabold">Widget Âm lịch & Thời tiết Việt Nam</h3><p className="text-[11px] app-text-muted">8 mẫu Liquid Glass · vuốt để chọn</p></div>
-        <span className="text-[10px] font-bold text-violet-600">{selected + 1}/5</span>
+        <span className="text-[10px] font-bold text-violet-600">{selected + 1}/8</span>
       </div>
       <div
         className={`relative overflow-hidden rounded-[24px] border border-white/40 bg-gradient-to-br ${design.cls} p-4 ${lightDesign ? 'text-slate-800' : 'text-white'} shadow-xl min-h-[150px]`}

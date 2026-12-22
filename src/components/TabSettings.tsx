@@ -141,6 +141,7 @@ import { GoogleDriveSyncPanel } from './GoogleDriveSyncPanel';
 import { Icon3D } from './Icon3D';
 import { LiquidToggle } from './LiquidControls';
 import { WeatherCalendarWidgetPicker } from './WeatherCalendarWidgetPicker';
+import { HomeScreenWidgetsPicker } from './HomeScreenWidgetsPicker';
 
 interface AiProviderStatusItem {
   id: string;
@@ -618,6 +619,9 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
       `Listening ready: ${effectiveVoiceDiag.wakeListeningActuallyReady ? 'Có' : 'Không'}`,
       `Service running: ${effectiveVoiceDiag.serviceRunning ? 'Có' : 'Không'}`,
       `Mic FGS: ${effectiveVoiceDiag.micFgsActive ? 'Có' : 'Không'}`,
+      `TTS Native sẵn sàng: ${effectiveVoiceDiag.nativeTtsReady ? 'Có' : 'Không'}`,
+      `TTS Native đang đọc: ${effectiveVoiceDiag.nativeTtsSpeaking ? 'Có' : 'Không'}`,
+      `Lỗi TTS cuối: ${effectiveVoiceDiag.lastTtsError || 'Không có'}`,
       `Summary: ${effectiveVoiceDiag.summaryNote || ''}`,
       '=== TRANSITIONS ===',
       ...(effectiveVoiceDiag.transitionHistory || []).map((x) => `${new Date(x.ts).toISOString()} [${x.mode}] ${x.reason}`),
@@ -2913,6 +2917,14 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
                       Lỗi micro: {effectiveVoiceDiag.audioRecordError || effectiveVoiceDiag.audioRecordProbeError}
                     </p>
                   )}
+                  <div className="rounded-lg bg-white/60 dark:bg-slate-900/40 p-2 space-y-1">
+                    <p className="font-extrabold">Native TTS: {effectiveVoiceDiag.nativeTtsReady ? 'Sẵn sàng' : 'Chưa sẵn sàng'} · {effectiveVoiceDiag.nativeTtsSpeaking ? 'Đang đọc' : 'Đang rảnh'}</p>
+                    {effectiveVoiceDiag.lastTtsError ? (
+                      <p className="text-amber-700 dark:text-amber-300 break-words">Lỗi TTS gần nhất: {effectiveVoiceDiag.lastTtsError}</p>
+                    ) : (
+                      <p className="app-text-muted">Chưa ghi nhận lỗi TTS gần nhất.</p>
+                    )}
+                  </div>
                   {effectiveVoiceDiag.offlineKwsDiagnostics?.lastHypothesis && (
                     <p className="text-[10px] app-text-muted break-words">Nhận diện gần nhất: “{effectiveVoiceDiag.offlineKwsDiagnostics.lastHypothesis}”</p>
                   )}
@@ -3754,14 +3766,14 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
           </div>
         </div>
 
-        {/* 5 Themes + Capacitor APK Info */}
+        {/* 6 Themes + Home Screen Widgets + Capacitor APK Info */}
         <div className="space-y-6">
           <div className="app-card p-5 space-y-4">
             <div className="flex items-center gap-3">
               <Icon3D name="palette" size={48} />
               <div>
                 <h2 className="text-base font-extrabold">Giao diện hiển thị (6 chế độ Kính Lỏng)</h2>
-                <p className="text-xs app-text-muted">Chọn sắc độ thủy tinh theo ánh sáng môi trường</p>
+                <p className="text-xs app-text-muted">White Glass, Silver Glass và Sky Glass là 3 giao diện mới; các giao diện cũ vẫn được giữ nguyên.</p>
               </div>
             </div>
 
@@ -3797,8 +3809,11 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
             </div>
           </div>
 
-          <div className="app-card p-5 space-y-3">
-            <WeatherCalendarWidgetPicker />
+          <div className="app-card p-5 space-y-4">
+            <HomeScreenWidgetsPicker />
+            <div className="border-t border-white/60 pt-4">
+              <WeatherCalendarWidgetPicker />
+            </div>
           </div>
 
           <div className="app-card p-5 space-y-3">

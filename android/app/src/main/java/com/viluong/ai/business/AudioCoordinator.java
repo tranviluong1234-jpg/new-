@@ -91,6 +91,7 @@ public final class AudioCoordinator implements TextToSpeech.OnInitListener {
     private static final class SpeechItem {
         final TtsChannel channel;
         final String text;
+        final String languageTag;
         final String groupToken;
         final boolean isGroupStart;
         final boolean isGroupEnd;
@@ -98,12 +99,17 @@ public final class AudioCoordinator implements TextToSpeech.OnInitListener {
         int retryCount = 0;
 
         SpeechItem(TtsChannel channel, String text) {
-            this(channel, text, null, true, true, null);
+            this(channel, text, detectTtsLanguageTag(text), null, true, true, null);
         }
 
         SpeechItem(TtsChannel channel, String text, String groupToken, boolean isGroupStart, boolean isGroupEnd, Runnable onFinished) {
+            this(channel, text, detectTtsLanguageTag(text), groupToken, isGroupStart, isGroupEnd, onFinished);
+        }
+
+        SpeechItem(TtsChannel channel, String text, String languageTag, String groupToken, boolean isGroupStart, boolean isGroupEnd, Runnable onFinished) {
             this.channel = channel;
             this.text = text;
+            this.languageTag = languageTag != null && !languageTag.trim().isEmpty() ? languageTag : "vi-VN";
             this.groupToken = groupToken;
             this.isGroupStart = isGroupStart;
             this.isGroupEnd = isGroupEnd;
@@ -153,6 +159,7 @@ public final class AudioCoordinator implements TextToSpeech.OnInitListener {
     private volatile TtsChannel activeTtsChannel = null;
     private volatile String activeUtteranceId = null;
     private volatile String activeUtteranceGroupToken = null;
+    private volatile String activeUtteranceText = "";
     private volatile boolean activeUtteranceIsGroupEnd = true;
     private volatile Runnable activeUtteranceOnFinished = null;
     private final AtomicBoolean activeUtteranceFinished = new AtomicBoolean(false);
@@ -559,6 +566,7 @@ public final class AudioCoordinator implements TextToSpeech.OnInitListener {
                 }
                 ttsReady = false;
                 lastTtsError = "Thiết bị chưa bật hoặc thiếu gói giọng nói Text-to-Speech (mã " + status + ").";
+                Log.e(TAG, "[VL_TTS_DIAG] " + lastTtsError + " engine=" + currentTtsEnginePackage);
                 flushCallbacksWithFailure(assistantQueue, TtsChannel.ASSISTANT, lastTtsError);
                 flushCallbacksWithFailure(notificationQueue, TtsChannel.NOTIFICATION, lastTtsError);
                 abandonAudioFocus();
@@ -839,6 +847,149 @@ public final class AudioCoordinator implements TextToSpeech.OnInitListener {
         return Math.max(0.6f, Math.min(1.8f, baseRate * personaMultiplier));
     }
 
+    private static final class SpeechLanguageSegment {
+        final String text;
+        final String languageTag;
+        SpeechLanguageSegment(String text, String languageTag) {
+            this.text = text;
+            this.languageTag = languageTag;
+        }
+    }
+
+    private static boolean isTraditionalChineseChar(int cp) {
+        String traditional = "體會產業製鞋國際資訊電話時間開關讀聽說話語氣歡樂門後發現為與這個們學習機關線網絡聯繫服務廣東龍風雲臺灣專業品質號碼點擊訂單庫存";
+        return traditional.indexOf(cp) >= 0;
+    }
+
+    private static String detectTtsLanguageTag(String value) {
+        if (value == null || value.isEmpty()) return "vi-VN";
+        boolean hasHangul = false;
+        boolean hasKana = false;
+        boolean hasHan = false;
+        boolean hasTraditional = false;
+        boolean hasVietnameseMarks = false;
+        boolean hasLatin = false;
+        boolean hasThai = false;
+        boolean hasArabic = false;
+        boolean hasCyrillic = false;
+        boolean hasGreek = false;
+        for (int offset = 0; offset < value.length();) {
+            int cp = value.codePointAt(offset);
+            offset += Character.charCount(cp);
+            Character.UnicodeScript script = Character.UnicodeScript.of(cp);
+            if (script == Character.UnicodeScript.HANGUL) hasHangul = true;
+            else if (script == Character.UnicodeScript.HIRAGANA || script == Character.UnicodeScript.KATAKANA) hasKana = true;
+            else if (script == Character.UnicodeScript.THAI) hasThai = true;
+            else if (script == Character.UnicodeScript.ARABIC) hasArabic = true;
+            else if (script == Character.UnicodeScript.CYRILLIC) hasCyrillic = true;
+            else if (script == Character.UnicodeScript.GREEK) hasGreek = true;
+            else if (script == Character.UnicodeScript.HAN) {
+                hasHan = true;
+                if (isTraditionalChineseChar(cp)) hasTraditional = true;
+            } else if (script == Character.UnicodeScript.LATIN) {
+                hasLatin = true;
+                if (cp > 0x7F) hasVietnameseMarks = true;
+            }
+        }
+        if (hasHangul) return "ko-KR";
+        if (hasKana) return "ja-JP";
+        if (hasThai) return "th-TH";
+        if (hasArabic) return "ar-SA";
+        if (hasCyrillic) return "ru-RU";
+        if (hasGreek) return "el-GR";
+        if (hasHan) return hasTraditional ? "zh-TW" : "zh-CN";
+        if (hasLatin) return hasVietnameseMarks || value.matches("(?is).*\\b(hội|sản|xuất|giày|dép|việt|nam|xin|chào|cảm|ơn|trợ|lý|thông|báo)\\b.*")
+            ? "vi-VN" : "en-US";
+        return "vi-VN";
+    }
+
+    private static List<SpeechLanguageSegment> splitSpeechByLanguage(String rawText) {
+        List<SpeechLanguageSegment> result = new ArrayList<>();
+        if (rawText == null || rawText.trim().isEmpty()) return result;
+        StringBuilder current = new StringBuilder();
+        String currentKind = null;
+        String currentTag = null;
+        for (int offset = 0; offset < rawText.length();) {
+            int cp = rawText.codePointAt(offset);
+            int count = Character.charCount(cp);
+            String unit = rawText.substring(offset, offset + count);
+            offset += count;
+            Character.UnicodeScript script = Character.UnicodeScript.of(cp);
+            String kind = null;
+            String tag = null;
+            if (script == Character.UnicodeScript.HAN) {
+                kind = "han";
+                tag = isTraditionalChineseChar(cp) ? "zh-TW" : "zh-CN";
+            } else if (script == Character.UnicodeScript.HIRAGANA || script == Character.UnicodeScript.KATAKANA) {
+                kind = "kana";
+                tag = "ja-JP";
+            } else if (script == Character.UnicodeScript.HANGUL) {
+                kind = "hangul";
+                tag = "ko-KR";
+            } else if (script == Character.UnicodeScript.THAI) {
+                kind = "thai";
+                tag = "th-TH";
+            } else if (script == Character.UnicodeScript.ARABIC) {
+                kind = "arabic";
+                tag = "ar-SA";
+            } else if (script == Character.UnicodeScript.CYRILLIC) {
+                kind = "cyrillic";
+                tag = "ru-RU";
+            } else if (script == Character.UnicodeScript.GREEK) {
+                kind = "greek";
+                tag = "el-GR";
+            } else if (script == Character.UnicodeScript.LATIN) {
+                kind = "latin";
+                tag = (cp > 0x7F) ? "vi-VN" : "en-US";
+            }
+
+            if (kind == null) {
+                if (current.length() == 0) {
+                    currentKind = "neutral";
+                    currentTag = "vi-VN";
+                }
+                current.append(unit);
+                continue;
+            }
+
+            if (currentKind != null && !kind.equals(currentKind)) {
+                String previous = current.toString();
+                if (!previous.trim().isEmpty()) {
+                    result.add(new SpeechLanguageSegment(previous, currentTag != null ? currentTag : "vi-VN"));
+                }
+                current.setLength(0);
+                currentKind = null;
+                currentTag = null;
+            }
+
+            if (currentKind == null) {
+                currentKind = kind;
+                currentTag = tag;
+            } else if ("han".equals(kind) && "zh-TW".equals(tag)) {
+                currentTag = "zh-TW";
+            } else if ("latin".equals(kind) && "vi-VN".equals(tag)) {
+                currentTag = "vi-VN";
+            }
+            current.append(unit);
+        }
+        if (current.length() > 0 && !current.toString().trim().isEmpty()) {
+            result.add(new SpeechLanguageSegment(current.toString(), currentTag != null ? currentTag : "vi-VN"));
+        }
+        return result;
+    }
+
+    private static List<SpeechLanguageSegment> splitSpeechChunksByLanguage(String rawText) {
+        List<SpeechLanguageSegment> result = new ArrayList<>();
+        for (SpeechLanguageSegment segment : splitSpeechByLanguage(rawText)) {
+            for (String chunk : splitSpeechChunks(segment.text)) {
+                if (chunk != null && !chunk.trim().isEmpty()) {
+                    result.add(new SpeechLanguageSegment(chunk, segment.languageTag));
+                }
+            }
+        }
+        return result;
+    }
+
     private static List<String> splitSpeechChunks(String rawText) {
         List<String> chunks = new ArrayList<>();
         if (rawText == null) return chunks;
@@ -958,8 +1109,14 @@ public final class AudioCoordinator implements TextToSpeech.OnInitListener {
             public void onError(String utteranceId, int errorCode) {
                 mainHandler.post(() -> {
                     if (utteranceId == null || utteranceId.equals(activeUtteranceId)) {
-                        Log.w(TAG, "TTS onError code=" + errorCode + " utt=" + utteranceId);
-                        finishActiveUtteranceOnMain();
+                        String channelName = activeTtsChannel != null
+                            ? activeTtsChannel.name().toLowerCase(Locale.ROOT)
+                            : "unknown";
+                        lastTtsError = "TextToSpeech utterance failed: code=" + errorCode
+                            + ", utteranceId=" + utteranceId + ", channel=" + channelName
+                            + ", time=" + System.currentTimeMillis();
+                        Log.e(TAG, "[VL_TTS_DIAG] " + lastTtsError);
+                        finishActiveUtteranceOnMain(true, lastTtsError);
                     }
                 });
             }
@@ -1020,16 +1177,22 @@ public final class AudioCoordinator implements TextToSpeech.OnInitListener {
     }
 
     private void finishActiveUtteranceOnMain() {
+        finishActiveUtteranceOnMain(false, "");
+    }
+
+    private void finishActiveUtteranceOnMain(boolean failed, String failureError) {
         if (!activeUtteranceFinished.compareAndSet(false, true)) {
             return;
         }
         clearTtsWatchdogOnMain();
         TtsChannel endedChannel = activeTtsChannel;
         String endedToken = activeUtteranceGroupToken;
+        String endedText = activeUtteranceText != null ? activeUtteranceText : "";
         boolean endedIsGroupEnd = activeUtteranceIsGroupEnd;
         Runnable doneCb = activeUtteranceOnFinished;
         activeUtteranceId = null;
         activeUtteranceGroupToken = null;
+        activeUtteranceText = "";
         activeUtteranceIsGroupEnd = true;
         activeUtteranceOnFinished = null;
         nativeTtsSpeaking = false;
@@ -1047,7 +1210,9 @@ public final class AudioCoordinator implements TextToSpeech.OnInitListener {
                 false,
                 endedChannel.name().toLowerCase(Locale.ROOT),
                 endedToken,
-                ""
+                failed ? endedText : "",
+                failed,
+                failureError != null ? failureError : ""
             );
         }
         if (endedChannel == TtsChannel.ASSISTANT) {
@@ -1071,6 +1236,7 @@ public final class AudioCoordinator implements TextToSpeech.OnInitListener {
         Runnable doneCb = activeUtteranceOnFinished;
         activeUtteranceId = null;
         activeUtteranceGroupToken = null;
+        activeUtteranceText = "";
         activeUtteranceIsGroupEnd = true;
         activeUtteranceOnFinished = null;
         nativeTtsSpeaking = false;
@@ -1222,17 +1388,18 @@ public final class AudioCoordinator implements TextToSpeech.OnInitListener {
                     stopCurrentUtteranceOnlyOnMain();
                 }
             }
-            List<String> chunks = splitSpeechChunks(cleanText);
+            List<SpeechLanguageSegment> chunks = splitSpeechChunksByLanguage(cleanText);
             if (chunks.isEmpty()) {
                 ViLuongBridgePlugin.emitNativeTtsState(false, "assistant", effectiveToken, "");
                 if (onFinished != null) onFinished.run();
                 return;
             }
             for (int i = 0; i < chunks.size(); i++) {
+                SpeechLanguageSegment segment = chunks.get(i);
                 boolean isStart = (i == 0);
                 boolean isEnd = (i == chunks.size() - 1);
                 Runnable cb = isEnd ? onFinished : null;
-                assistantQueue.offer(new SpeechItem(TtsChannel.ASSISTANT, chunks.get(i), effectiveToken, isStart, isEnd, cb));
+                assistantQueue.offer(new SpeechItem(TtsChannel.ASSISTANT, segment.text, segment.languageTag, effectiveToken, isStart, isEnd, cb));
             }
             scheduleDrainSpeechQueue();
         });
@@ -1257,11 +1424,12 @@ public final class AudioCoordinator implements TextToSpeech.OnInitListener {
                     stopCurrentUtteranceOnlyOnMain();
                 }
             }
-            List<String> chunks = splitSpeechChunks(cleanText);
+            List<SpeechLanguageSegment> chunks = splitSpeechChunksByLanguage(cleanText);
             for (int i = 0; i < chunks.size(); i++) {
+                SpeechLanguageSegment segment = chunks.get(i);
                 boolean isStart = (i == 0);
                 boolean isEnd = (i == chunks.size() - 1);
-                notificationQueue.offer(new SpeechItem(TtsChannel.NOTIFICATION, chunks.get(i), effectiveToken, isStart, isEnd, isEnd ? onFinished : null));
+                notificationQueue.offer(new SpeechItem(TtsChannel.NOTIFICATION, segment.text, segment.languageTag, effectiveToken, isStart, isEnd, isEnd ? onFinished : null));
             }
             scheduleDrainSpeechQueue();
         });
@@ -1277,14 +1445,14 @@ public final class AudioCoordinator implements TextToSpeech.OnInitListener {
             if (nativeTtsSpeaking && activeTtsChannel == TtsChannel.NOTIFICATION) {
                 stopCurrentUtteranceOnlyOnMain();
             }
-            List<String> chunks = splitSpeechChunks(cleanText);
+            List<SpeechLanguageSegment> chunks = splitSpeechChunksByLanguage(cleanText);
             int totalItems = 10 * chunks.size();
             int idx = 0;
             for (int i = 0; i < 10; i++) {
-                for (String chunk : chunks) {
+                for (SpeechLanguageSegment segment : chunks) {
                     boolean isStart = (idx == 0);
                     boolean isEnd = (idx == totalItems - 1);
-                    notificationQueue.offer(new SpeechItem(TtsChannel.NOTIFICATION, chunk, effectiveToken, isStart, isEnd, null));
+                    notificationQueue.offer(new SpeechItem(TtsChannel.NOTIFICATION, segment.text, segment.languageTag, effectiveToken, isStart, isEnd, null));
                     idx++;
                 }
             }
@@ -1364,6 +1532,47 @@ public final class AudioCoordinator implements TextToSpeech.OnInitListener {
         }
     }
 
+    private void applySpeechLanguageOnMain(String languageTag) {
+        if (sharedTts == null || languageTag == null || languageTag.trim().isEmpty()) return;
+        try {
+            Locale locale;
+            String normalized = languageTag.trim().replace('_', '-');
+            if ("zh-TW".equalsIgnoreCase(normalized)) locale = Locale.TRADITIONAL_CHINESE;
+            else if ("zh-CN".equalsIgnoreCase(normalized)) locale = Locale.SIMPLIFIED_CHINESE;
+            else if ("ja-JP".equalsIgnoreCase(normalized)) locale = Locale.JAPAN;
+            else if ("ko-KR".equalsIgnoreCase(normalized)) locale = Locale.KOREA;
+            else if ("th-TH".equalsIgnoreCase(normalized)) locale = new Locale("th", "TH");
+            else if ("ar-SA".equalsIgnoreCase(normalized)) locale = new Locale("ar", "SA");
+            else if ("ru-RU".equalsIgnoreCase(normalized)) locale = new Locale("ru", "RU");
+            else if ("el-GR".equalsIgnoreCase(normalized)) locale = new Locale("el", "GR");
+            else if ("en-US".equalsIgnoreCase(normalized)) locale = Locale.US;
+            else locale = new Locale("vi", "VN");
+
+            int availability = sharedTts.isLanguageAvailable(locale);
+            if (availability < TextToSpeech.LANG_AVAILABLE) {
+                Log.w(TAG, "[VL_TTS_LANG] language unavailable tag=" + languageTag
+                    + " availability=" + availability + "; trying base language");
+                locale = new Locale(locale.getLanguage());
+                availability = sharedTts.isLanguageAvailable(locale);
+            }
+            if (availability >= TextToSpeech.LANG_AVAILABLE) {
+                int result = sharedTts.setLanguage(locale);
+                if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) {
+                    lastTtsError = "Thiếu dữ liệu hoặc không hỗ trợ giọng đọc " + languageTag + " (mã " + result + ").";
+                    Log.e(TAG, "[VL_TTS_LANG] " + lastTtsError);
+                } else {
+                    Log.i(TAG, "[VL_TTS_LANG] active=" + locale.toLanguageTag());
+                }
+            } else {
+                lastTtsError = "Thiết bị chưa cài dữ liệu giọng đọc " + languageTag + ".";
+                Log.e(TAG, "[VL_TTS_LANG] " + lastTtsError + "; fallback remains current TTS locale");
+            }
+        } catch (Exception e) {
+            lastTtsError = "Không chuyển được giọng đọc sang " + languageTag + ": " + e.getMessage();
+            Log.e(TAG, "[VL_TTS_LANG] failed to set language tag=" + languageTag, e);
+        }
+    }
+
     private void speakItemOnMain(SpeechItem item) {
         clearTtsWatchdogOnMain();
 
@@ -1389,6 +1598,7 @@ public final class AudioCoordinator implements TextToSpeech.OnInitListener {
 
         requestSpeechAudioFocus();
         configureTtsEngineOnMain(sharedTts, item.channel);
+        applySpeechLanguageOnMain(item.languageTag);
         acquireSpeechWakeLock();
 
         String uttId = (item.channel == TtsChannel.ASSISTANT ? "vl_ai_" : "vl_notif_")
@@ -1397,6 +1607,7 @@ public final class AudioCoordinator implements TextToSpeech.OnInitListener {
             + System.currentTimeMillis();
         activeUtteranceId = uttId;
         activeUtteranceGroupToken = item.groupToken;
+        activeUtteranceText = item.text != null ? item.text : "";
         activeUtteranceIsGroupEnd = item.isGroupEnd;
         activeUtteranceOnFinished = item.onFinished;
         activeUtteranceFinished.set(false);
@@ -1428,8 +1639,12 @@ public final class AudioCoordinator implements TextToSpeech.OnInitListener {
         }
 
         if (result != TextToSpeech.SUCCESS) {
+            lastTtsError = "TextToSpeech.speak trả mã lỗi " + result
+                + " (channel=" + item.channel + ", token=" + item.groupToken + ").";
+            Log.e(TAG, "[VL_TTS_DIAG] " + lastTtsError);
             activeUtteranceId = null;
             activeUtteranceGroupToken = null;
+            activeUtteranceText = "";
             activeUtteranceIsGroupEnd = true;
             activeUtteranceOnFinished = null;
             activeUtteranceFinished.set(true);
@@ -1454,11 +1669,12 @@ public final class AudioCoordinator implements TextToSpeech.OnInitListener {
                     String errMsg = !lastTtsError.isEmpty()
                         ? lastTtsError
                         : "Không phát được giọng nói qua Text-to-Speech Android.";
+                    Log.e(TAG, "[VL_TTS_DIAG] queued utterance failed after retries; token=" + item.groupToken + " error=" + errMsg);
                     ViLuongBridgePlugin.emitNativeTtsState(
                         false,
                         item.channel.name().toLowerCase(Locale.ROOT),
                         item.groupToken,
-                        "",
+                        item.text != null ? item.text : "",
                         true,
                         errMsg
                     );
@@ -2057,15 +2273,59 @@ public final class AudioCoordinator implements TextToSpeech.OnInitListener {
     }
 
     public void startSystemRecognitionBridge(Intent recognizerIntent, RecognitionListener delegateListener) {
+        startSystemRecognitionBridgeInternal(recognizerIntent, delegateListener, 0);
+    }
+
+    private void startSystemRecognitionBridgeInternal(
+        Intent recognizerIntent,
+        RecognitionListener delegateListener,
+        int waitRetries
+    ) {
         mainHandler.post(() -> {
+            final long logSessionId = Math.max(1L, commandSessionCounter.get() + 1L);
+            logMicStep(logSessionId, 1, "system_recognition_requested",
+                "retry=" + waitRetries + " wakeAudioRecordActive=" + wakeAudioRecordActive
+                    + " commandMicBusy=" + commandMicBusy);
+
             if (appContext.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                logMicStep(logSessionId, 12, "system_recognition_permission_denied", "RECORD_AUDIO=false");
                 if (delegateListener != null) delegateListener.onError(SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS);
                 return;
             }
             if (!SpeechRecognizer.isRecognitionAvailable(appContext)) {
+                logMicStep(logSessionId, 12, "system_recognition_unavailable", "No platform recognition provider");
                 if (delegateListener != null) delegateListener.onError(SpeechRecognizer.ERROR_CLIENT);
                 return;
             }
+
+            // RecognitionService and the wake-word AudioRecord must never own the
+            // microphone at the same time. Ask KWS to yield and wait for its finally{}
+            // block to stop/release AudioRecord before opening the platform recognizer.
+            if (commandMicBusy || micMode == MicMode.COMMAND_LISTENING) {
+                logMicStep(logSessionId, 12, "system_recognition_busy", "another command recognizer owns microphone");
+                if (delegateListener != null) delegateListener.onError(SpeechRecognizer.ERROR_RECOGNIZER_BUSY);
+                return;
+            }
+            if (wakeAudioRecordActive && waitRetries < MAX_WAKE_MIC_RELEASE_RETRIES) {
+                wakeReleasePendingForSpeech = true;
+                AiForegroundService.setWakeListenerPaused(true);
+                logMicStep(logSessionId, 2, "waiting_for_wake_audiorecord_release",
+                    "retry=" + (waitRetries + 1) + "/" + MAX_WAKE_MIC_RELEASE_RETRIES);
+                mainHandler.postDelayed(
+                    () -> startSystemRecognitionBridgeInternal(recognizerIntent, delegateListener, waitRetries + 1),
+                    WAKE_MIC_RELEASE_RETRY_MS
+                );
+                return;
+            }
+            if (wakeAudioRecordActive) {
+                wakeReleasePendingForSpeech = false;
+                logMicStep(logSessionId, 12, "system_recognition_wake_mic_release_timeout",
+                    "AudioRecord still active after " + MAX_WAKE_MIC_RELEASE_RETRIES + " retries; recognizer not started");
+                if (delegateListener != null) delegateListener.onError(SpeechRecognizer.ERROR_RECOGNIZER_BUSY);
+                AiForegroundService.syncWakePauseFromSavedState();
+                return;
+            }
+            wakeReleasePendingForSpeech = false;
 
             cancelWakeTimeoutOnMain();
             cancelCommandWatchdogOnMain();
@@ -2074,9 +2334,25 @@ public final class AudioCoordinator implements TextToSpeech.OnInitListener {
             }
 
             commandMicBusy = true;
+            commandOwnedByBackgroundBubble = false;
             micMode = MicMode.COMMAND_LISTENING;
             final long sessionId = commandSessionCounter.incrementAndGet();
             destroyActiveRecognizerOnMain();
+
+            commandWatchdogRunnable = () -> {
+                if (commandSessionCounter.get() == sessionId && commandMicBusy) {
+                    logMicStep(sessionId, 12, "system_recognition_watchdog_timeout", "releasing hung platform recognizer");
+                    commandSessionCounter.incrementAndGet();
+                    destroyActiveRecognizerOnMain();
+                    commandMicBusy = false;
+                    commandOwnedByBackgroundBubble = false;
+                    micMode = MicMode.IDLE;
+                    if (delegateListener != null) delegateListener.onError(SpeechRecognizer.ERROR_SPEECH_TIMEOUT);
+                    AiForegroundService.syncWakePauseFromSavedState();
+                    scheduleDrainSpeechQueue();
+                }
+            };
+            mainHandler.postDelayed(commandWatchdogRunnable, COMMAND_WATCHDOG_MS);
 
             try {
                 activeRecognizer = createPlatformSpeechRecognizerOnMain();
@@ -2085,6 +2361,19 @@ public final class AudioCoordinator implements TextToSpeech.OnInitListener {
 
                     private boolean isStale() {
                         return terminated || commandSessionCounter.get() != sessionId;
+                    }
+
+                    private void finishSystemRecognition(String stage, int errorCode) {
+                        if (terminated) return;
+                        terminated = true;
+                        cancelCommandWatchdogOnMain();
+                        logMicStep(sessionId, 12, stage, "code=" + errorCode);
+                        destroyActiveRecognizerOnMain();
+                        commandMicBusy = false;
+                        commandOwnedByBackgroundBubble = false;
+                        micMode = MicMode.IDLE;
+                        AiForegroundService.syncWakePauseFromSavedState();
+                        scheduleDrainSpeechQueue();
                     }
 
                     @Override
@@ -2115,23 +2404,15 @@ public final class AudioCoordinator implements TextToSpeech.OnInitListener {
                     @Override
                     public void onError(int error) {
                         if (isStale()) return;
-                        terminated = true;
-                        destroyActiveRecognizerOnMain();
-                        commandMicBusy = false;
-                        micMode = MicMode.IDLE;
+                        finishSystemRecognition("system_recognition_error", error);
                         if (delegateListener != null) delegateListener.onError(error);
-                        scheduleDrainSpeechQueue();
                     }
 
                     @Override
                     public void onResults(Bundle results) {
                         if (isStale()) return;
-                        terminated = true;
-                        destroyActiveRecognizerOnMain();
-                        commandMicBusy = false;
-                        micMode = MicMode.IDLE;
+                        finishSystemRecognition("system_recognition_results", 0);
                         if (delegateListener != null) delegateListener.onResults(results);
-                        scheduleDrainSpeechQueue();
                     }
 
                     @Override
@@ -2154,12 +2435,18 @@ public final class AudioCoordinator implements TextToSpeech.OnInitListener {
                 if (!recIntent.hasExtra(RecognizerIntent.EXTRA_LANGUAGE)) {
                     recIntent.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "vi-VN");
                 }
+                logMicStep(sessionId, 6, "system_recognizer_start_listening", "lang=vi-VN");
                 activeRecognizer.startListening(recIntent);
             } catch (Exception e) {
+                cancelCommandWatchdogOnMain();
+                logMicStep(sessionId, 12, "system_recognizer_start_exception",
+                    e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName());
                 destroyActiveRecognizerOnMain();
                 commandMicBusy = false;
+                commandOwnedByBackgroundBubble = false;
                 micMode = MicMode.IDLE;
                 if (delegateListener != null) delegateListener.onError(SpeechRecognizer.ERROR_CLIENT);
+                AiForegroundService.syncWakePauseFromSavedState();
                 scheduleDrainSpeechQueue();
             }
         });

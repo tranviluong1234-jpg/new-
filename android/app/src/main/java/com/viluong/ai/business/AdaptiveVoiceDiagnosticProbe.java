@@ -58,6 +58,7 @@ public final class AdaptiveVoiceDiagnosticProbe {
 
     public static final class DspProbeResult {
         public boolean sdkHasSoundTriggerApi;
+        public boolean soundTriggerManagerAvailable;
         public boolean hardwareMicrophoneFeature;
         public boolean dspHardwareModuleFound;
         public int dspModuleCount;
@@ -151,8 +152,10 @@ public final class AdaptiveVoiceDiagnosticProbe {
                 }
             }
             if (stm == null) {
+                res.soundTriggerManagerAvailable = false;
                 res.detailReason = "SoundTrigger API có trong Android SDK nhưng hệ thống không cấp dịch vụ SoundTriggerManager cho app thường.";
             } else {
+                res.soundTriggerManagerAvailable = true;
                 boolean invokedList = false;
                 String[] candidateMethods = new String[]{"listModuleProperties", "getModuleProperties"};
                 for (String mName : candidateMethods) {
@@ -214,17 +217,20 @@ public final class AdaptiveVoiceDiagnosticProbe {
         return res;
     }
 
-    public static boolean checkAudioRecordCapable() {
+    public static int getAudioRecordMinBufferBytes() {
         try {
-            int minBuf = AudioRecord.getMinBufferSize(
+            return AudioRecord.getMinBufferSize(
                 16000,
                 AudioFormat.CHANNEL_IN_MONO,
                 AudioFormat.ENCODING_PCM_16BIT
             );
-            return minBuf > 0;
         } catch (Throwable ignored) {
-            return false;
+            return AudioRecord.ERROR;
         }
+    }
+
+    public static boolean checkAudioRecordCapable() {
+        return getAudioRecordMinBufferBytes() > 0;
     }
 
     private static boolean isRoleAssistantHeld(Context appCtx) {
@@ -257,7 +263,8 @@ public final class AdaptiveVoiceDiagnosticProbe {
         boolean micGranted = appCtx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
         boolean roleAssistant = isRoleAssistantHeld(appCtx);
         boolean voiceInteractionBound = ViLuongVoiceInteractionService.isServiceConnected();
-        boolean audioRecordMinBufOk = checkAudioRecordCapable();
+        int audioRecordMinBufferBytes = getAudioRecordMinBufferBytes();
+        boolean audioRecordMinBufOk = audioRecordMinBufferBytes > 0;
 
         boolean supportsUnprocessed = false;
         try {
@@ -274,11 +281,21 @@ public final class AdaptiveVoiceDiagnosticProbe {
         AudioCoordinator coord = AudioCoordinator.getInstance(appCtx);
 
         try {
-            root.put("manufacturer", Build.MANUFACTURER != null ? Build.MANUFACTURER : "");
-            root.put("brand", Build.BRAND != null ? Build.BRAND : "");
-            root.put("model", Build.MODEL != null ? Build.MODEL : "");
+            String manufacturer = Build.MANUFACTURER != null ? Build.MANUFACTURER : "";
+            String brand = Build.BRAND != null ? Build.BRAND : "";
+            String model = Build.MODEL != null ? Build.MODEL : "";
+            String device = Build.DEVICE != null ? Build.DEVICE : "";
+            String makerLower = manufacturer.toLowerCase(java.util.Locale.ROOT);
+            String brandLower = brand.toLowerCase(java.util.Locale.ROOT);
+            boolean honorOrHuawei = makerLower.contains("honor") || makerLower.contains("huawei")
+                || brandLower.contains("honor") || brandLower.contains("huawei");
+            root.put("manufacturer", manufacturer);
+            root.put("brand", brand);
+            root.put("model", model);
+            root.put("device", device);
             root.put("androidVersion", Build.VERSION.RELEASE != null ? Build.VERSION.RELEASE : "");
             root.put("sdkInt", Build.VERSION.SDK_INT);
+            root.put("isHonorOrHuawei", honorOrHuawei);
 
             root.put("activeEngineMode", currentMode);
             root.put("activeEngineReason", currentModeReason);
@@ -297,6 +314,26 @@ public final class AdaptiveVoiceDiagnosticProbe {
             root.put("recordAudioGranted", micGranted);
             root.put("roleAssistantHeld", roleAssistant);
             root.put("voiceInteractionServiceActive", voiceInteractionBound);
+            // Keep the exact TypeScript diagnostics contract in sync with this native snapshot.
+            root.put("isDefaultAssistant", roleAssistant);
+            root.put("voiceInteractionServiceConnected", voiceInteractionBound);
+            root.put("soundTriggerApiPresent", dsp.sdkHasSoundTriggerApi);
+            root.put("soundTriggerManagerAvailable", dsp.soundTriggerManagerAvailable);
+            root.put("soundTriggerModulesCount", dsp.dspModuleCount);
+            root.put("soundTriggerProbeError", dsp.detailReason != null ? dsp.detailReason : "");
+            root.put("dspHardwareSupported", dsp.dspHotwordUsableByThisApp);
+            root.put("audioRecordMinBufferBytes", audioRecordMinBufferBytes);
+            root.put("audioRecordProbeOk", audioRecordMinBufOk);
+            root.put("audioRecordProbeError", audioRecordMinBufOk ? "" : "AudioRecord.getMinBufferSize không trả về buffer hợp lệ.");
+            root.put("kwsAvailable", kws.isAvailable());
+            root.put("kwsStatusReason", kws.getStatusReason());
+            root.put("kwsEngineDetail", kws.getEngineDetail());
+            root.put("activeEngineDetail", currentModeReason);
+            root.put("backgroundToggleEnabled", AiForegroundService.isBackgroundAssistantToggleActive());
+            root.put("serviceRunning", AiForegroundService.isServiceRunning());
+            root.put("micFgsActive", AiForegroundService.isMicForegroundTypeActive());
+            root.put("inPocketPaused", AiForegroundService.inPocketPaused);
+            root.put("notificationListenerConnected", NotificationReaderService.isListenerConnected());
             root.put("captureAudioHotwordGranted", dsp.captureAudioHotwordGranted);
             root.put("manageSoundTriggerGranted", dsp.manageSoundTriggerGranted);
             root.put("bindHotwordDetectionGranted", dsp.bindHotwordDetectionGranted);
@@ -317,6 +354,9 @@ public final class AdaptiveVoiceDiagnosticProbe {
             root.put("wakeListeningActuallyReady", AiForegroundService.isWaitingForWakeWordNow(appCtx));
             root.put("speechRecognizerMode", coord.getMicMode().name());
             root.put("commandMicBusy", coord.isCommandMicBusy());
+            root.put("nativeTtsReady", coord.isTtsReady());
+            root.put("nativeTtsSpeaking", coord.isNativeTtsSpeaking());
+            root.put("lastTtsError", coord.getLastTtsError());
 
             root.put("offlineKwsAvailable", kws.isAvailable());
             root.put("offlineKwsEngineDetail", kws.getEngineDetail());
@@ -326,6 +366,7 @@ public final class AdaptiveVoiceDiagnosticProbe {
             root.put("lastWakeTranscript", AiForegroundService.getLastWakeTranscript());
 
             JSONArray logs = new JSONArray();
+            JSONArray typedHistory = new JSONArray();
             synchronized (AdaptiveVoiceDiagnosticProbe.class) {
                 for (TransitionEntry entry : TRANSITION_LOG) {
                     JSONObject item = new JSONObject();
@@ -334,9 +375,18 @@ public final class AdaptiveVoiceDiagnosticProbe {
                     item.put("toMode", entry.toMode);
                     item.put("reason", entry.reason);
                     logs.put(item);
+
+                    JSONObject typedItem = new JSONObject();
+                    typedItem.put("ts", entry.timestamp);
+                    typedItem.put("mode", entry.toMode);
+                    typedItem.put("reason", entry.reason);
+                    typedHistory.put(typedItem);
                 }
             }
             root.put("transitionLog", logs);
+            root.put("transitionHistory", typedHistory);
+            root.put("summaryNote", (currentModeReason != null ? currentModeReason : "")
+                + (dsp.detailReason != null && !dsp.detailReason.isEmpty() ? " · " + dsp.detailReason : ""));
         } catch (Exception ignored) {
         }
         return root;

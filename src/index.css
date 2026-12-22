@@ -423,6 +423,82 @@
   }
 }
 
+
+/* Screenshot-matched previews for the three independent Android launcher widgets. */
+.home-widget-preview {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 146px;
+  padding: 12px 12px 38px;
+  overflow: hidden;
+  border: 1.5px solid rgba(255, 255, 255, 0.92);
+  border-radius: 27px;
+  color: #101b43;
+  box-shadow: 0 9px 26px rgba(30, 64, 175, 0.12), inset 0 2px 2px rgba(255,255,255,.92), inset 0 -2px 4px rgba(147,197,253,.2);
+}
+.home-widget-weather {
+  background: linear-gradient(135deg, rgba(255,255,255,.95), rgba(224,242,254,.88) 58%, rgba(237,233,254,.9));
+}
+.home-widget-business {
+  background: linear-gradient(135deg, rgba(255,255,255,.96), rgba(226,232,240,.9) 55%, rgba(219,234,254,.93));
+}
+.home-widget-assistant {
+  background: linear-gradient(135deg, rgba(224,247,255,.98), rgba(186,230,253,.92) 55%, rgba(224,231,255,.95));
+}
+.home-widget-mic {
+  width: 43px;
+  height: 43px;
+  flex: 0 0 43px;
+  padding: 9px;
+  border: 2px solid rgba(255,255,255,.95);
+  border-radius: 999px;
+  color: #fff;
+  background: radial-gradient(circle at 30% 24%, #fb7185, #dc2626 52%, #7f1d1d 100%);
+  box-shadow: 0 0 0 3px rgba(254,202,202,.72), 0 0 18px rgba(220,38,38,.45), inset 0 2px 3px rgba(255,255,255,.8);
+}
+.home-widget-add {
+  position: absolute;
+  right: 12px;
+  bottom: 7px;
+  min-height: 26px;
+  padding: 4px 12px;
+  border: 1px solid rgba(255,255,255,.9);
+  border-radius: 999px;
+  color: #fff;
+  background: linear-gradient(110deg, #4f46e5, #9333ea, #db2777);
+  box-shadow: 0 3px 10px rgba(79,70,229,.25);
+  font-size: 10px;
+  font-weight: 800;
+}
+.home-widget-add:disabled { opacity: .6; }
+.home-widget-tile {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-height: 52px;
+  padding: 4px 2px;
+  border: 1px solid rgba(255,255,255,.95);
+  border-radius: 14px;
+  background: linear-gradient(145deg, rgba(255,255,255,.92), rgba(226,232,240,.82));
+  color: #1e293b;
+}
+.home-widget-tile b { font-size: 9px; line-height: 1.05; }
+.home-widget-tile strong { color: #020617; font-size: 15px; line-height: 1.1; }
+
+/* All framed panels use a soft rounded perimeter unless the component explicitly
+   declares its own rounded shape. This avoids square corners in less-common cards. */
+.app-canvas :is(div, section, article, form, aside, nav, fieldset)[class~="border"]:not([class*="rounded-"]),
+.app-canvas :is(div, section, article, form, aside, nav, fieldset)[class~="border-2"]:not([class*="rounded-"]) {
+  border-radius: 18px;
+}
+.app-canvas .app-card { border-radius: 24px; }
+.app-canvas .app-card-muted { border-radius: 20px; }
+
 /* Print 1/1 Single Page Invoice (A4 White Background, Black Ink) */
 @media print {
   @page {

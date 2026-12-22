@@ -48,13 +48,16 @@ public class ViLuongVoiceInteractionService extends VoiceInteractionService {
             if (shouldRun) {
                 Intent svc = new Intent(this, AiForegroundService.class);
                 svc.setAction(AiForegroundService.ACTION_KEEP_NOTIF_ALIVE);
+                svc.putExtra(AiForegroundService.EXTRA_FROM_VOICE_INTERACTION, true);
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     startForegroundService(svc);
                 } else {
                     startService(svc);
                 }
+                Log.i(TAG, "Requested AiForegroundService from active VoiceInteractionService; microphone FGS exemption path");
             }
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            Log.e(TAG, "Unable to start AiForegroundService from VoiceInteractionService", e);
         }
     }
 
@@ -67,6 +70,8 @@ public class ViLuongVoiceInteractionService extends VoiceInteractionService {
     @Override
     public void onLaunchVoiceAssistFromKeyguard() {
         super.onLaunchVoiceAssistFromKeyguard();
+        Log.i(TAG, "onLaunchVoiceAssistFromKeyguard received; serviceConnected=" + serviceConnected
+            + " lockScreenAssistantEnabled=" + AiForegroundService.lockScreenAssistantEnabled);
         launchAssistantUi(this, "keyguard_assist", "");
     }
 
@@ -77,7 +82,17 @@ public class ViLuongVoiceInteractionService extends VoiceInteractionService {
         KeyguardManager km = (KeyguardManager) context.getSystemService(Context.KEYGUARD_SERVICE);
         boolean locked = km != null && km.isKeyguardLocked();
 
-        if (locked && !AiForegroundService.lockScreenAssistantEnabled) {
+        if (locked && (!AiForegroundService.assistantMasterEnabled || !AiForegroundService.lockScreenAssistantEnabled)) {
+            String reason = !AiForegroundService.assistantMasterEnabled
+                ? "trợ lý đang tắt"
+                : "tính năng trợ lý màn hình khóa đang tắt";
+            Log.w(TAG, "Keyguard launch refused because " + reason);
+            AudioCoordinator.getInstance(context).enqueueAssistantSpeech(
+                "Em chưa thể thực hiện yêu cầu này trên màn hình khóa vì " + reason
+                    + ". Anh mở khóa và bật lại tính năng trợ lý giúp em nhé.",
+                true,
+                null
+            );
             return;
         }
 
@@ -119,7 +134,19 @@ public class ViLuongVoiceInteractionService extends VoiceInteractionService {
 
         try {
             context.startActivity(wakeIntent);
-        } catch (Exception ignored) {
+            Log.i(TAG, "Assistant activity launch requested; locked=" + locked
+                + " overlay=" + hasOverlay + " sessionId=" + sessionId + " trigger=" + cleanTrig);
+        } catch (Exception e) {
+            Log.e(TAG, "Unable to launch assistant activity; locked=" + locked
+                + " overlay=" + hasOverlay + " trigger=" + cleanTrig, e);
+            ViLuongBridgePlugin.emitAssistantBackgroundStateChanged(context, "voice_interaction_activity_launch_failed");
+            if (locked) {
+                AudioCoordinator.getInstance(context).enqueueAssistantSpeech(
+                    "Em chưa thể mở giao diện trợ lý trên màn hình khóa. Anh chạm vào thông báo Vĩ Lương để tiếp tục giúp em nhé.",
+                    true,
+                    null
+                );
+            }
         }
         ViLuongBridgePlugin.emitLockScreenWakeEvent(
             locked,

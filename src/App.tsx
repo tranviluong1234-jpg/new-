@@ -111,6 +111,7 @@ import {
   parseVietnameseMoneyPhrase,
 } from './utils/voiceBusinessParser';
 import { initFirebaseConfig } from './services/firebaseConfig';
+import { scanInstalledApps } from './services/installedAppsScanner';
 import {
   getGoogleAccessToken,
   getSavedGoogleProfile,
@@ -866,6 +867,74 @@ export default function App() {
   useEffect(() => saveStorageSafe('vl_customers', customers), [customers]);
   useEffect(() => saveStorageSafe('vl_inventory', inventory), [inventory]);
   useEffect(() => saveStorageSafe('vl_settings', settings), [settings]);
+
+  // Push compact aggregates from the current app state to all three Android
+  // home-screen widgets. Replacing the snapshot (rather than appending) ensures
+  // deleting a customer immediately removes their debt/reminder from widgets.
+  useEffect(() => {
+    if (!isNativeAndroid()) return;
+    const bridge = getBridge();
+    if (!bridge?.syncHomeScreenWidgetData) return;
+
+    const now = new Date();
+    const localDateKey = [
+      now.getFullYear(),
+      String(now.getMonth() + 1).padStart(2, '0'),
+      String(now.getDate()).padStart(2, '0'),
+    ].join('-');
+    const currentCustomers = customers.filter((customer) => Boolean(customer?.id && customer?.name?.trim()));
+    const debtCustomers = currentCustomers
+      .filter((customer) => Number(customer.totalDebt) > 0)
+      .slice()
+      .sort((a, b) => Number(b.totalDebt) - Number(a.totalDebt));
+    const debtTotal = currentCustomers.reduce((sum, customer) => sum + Math.max(0, Number(customer.totalDebt) || 0), 0);
+    const inventoryUnits = inventory.reduce((sum, item) => sum + Math.max(0, Number(item.stock) || 0), 0);
+    const todayOrders = orders.filter((order) => {
+      const timestamp = Date.parse(order.createdAt || '');
+      if (!Number.isFinite(timestamp)) return false;
+      const created = new Date(timestamp);
+      const key = [created.getFullYear(), String(created.getMonth() + 1).padStart(2, '0'), String(created.getDate()).padStart(2, '0')].join('-');
+      return key === localDateKey;
+    });
+    const activeCustomerNames = new Set(currentCustomers.map((customer) => normalizeVietnamesePersonName(customer.name || '').toLocaleLowerCase('vi-VN')));
+    const dueReminders = calendarReminders.filter((reminder) => {
+      const dueKey = String(reminder.targetDateIso || '').slice(0, 10);
+      const customerKey = normalizeVietnamesePersonName(reminder.customerName || '').toLocaleLowerCase('vi-VN');
+      return Boolean(dueKey && dueKey <= localDateKey && customerKey && activeCustomerNames.has(customerKey));
+    });
+
+    const taskLines: string[] = [];
+    if (todayOrders.length > 0) taskLines.push(`Đơn mới: ${todayOrders[0].customerName || todayOrders[0].orderCode}`);
+    if (debtCustomers.length > 0) {
+      const customer = debtCustomers[0];
+      const debtText = Number(customer.totalDebt) >= 1_000_000
+        ? `${(Number(customer.totalDebt) / 1_000_000).toLocaleString('vi-VN', { maximumFractionDigits: 1 })} tr`
+        : `${Math.round(Number(customer.totalDebt)).toLocaleString('vi-VN')} đ`;
+      taskLines.push(`Đối soát: ${customer.name} · ${debtText}`);
+    }
+    if (dueReminders.length > 0) {
+      const reminder = dueReminders[0];
+      taskLines.push(`${reminder.type === 'delivery' ? 'Giao hàng' : 'Bảo hành'}: ${reminder.customerName}`);
+    }
+    const compactTasks = taskLines.slice(0, 3).map((line) => line.slice(0, 58));
+    const weatherText = weather
+      ? `${weather.tempC}°C · ${weather.condition || weather.summary || ''}`.trim().slice(0, 48)
+      : '';
+    const snapshot: Record<string, unknown> = {
+      ordersCount: orders.length,
+      debtTotal: Math.round(debtTotal),
+      inventoryUnits: Math.round(inventoryUnits),
+      taskLines: compactTasks,
+      taskDate: localDateKey,
+      weatherCity: String(weather?.city || '').slice(0, 64),
+      weatherText,
+      updatedLabel: `Cập nhật ${now.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })}`,
+      updatedAt: now.toISOString(),
+    };
+    void bridge.syncHomeScreenWidgetData({ snapshot }).catch((error) => {
+      console.warn('[HOME_WIDGET_SYNC] Không đồng bộ được dữ liệu widget:', error);
+    });
+  }, [orders, customers, inventory, calendarReminders, weather]);
   useEffect(() => saveStorageSafe('vl_saved_bank', savedBank), [savedBank]);
   useEffect(() => saveStorageSafe('vl_monitored_apps', apps), [apps]);
   useEffect(() => saveStorageSafe('vl_notifications', notifications), [notifications]);
@@ -1070,30 +1139,28 @@ export default function App() {
           }));
         }
 
-        const appsHydrateTimer = window.setTimeout(() => {
-          if (isNativeAndroid() && bridge?.getInstalledApps) {
-            void bridge
-              .getInstalledApps()
-              .then((installedRes) => {
-                if (installedRes?.apps && installedRes.apps.length > 0) {
-                  setApps((prevApps) => {
-                    const prevSel = new Map(prevApps.map((a) => [a.packageName, a.selected]));
-                    return installedRes.apps
-                      .filter((a) => a.installed !== false)
-                      .map((a) => ({
-                        ...a,
-                        installed: true,
-                        selected: prevSel.has(a.packageName)
-                          ? Boolean(prevSel.get(a.packageName))
-                          : Boolean(a.selected),
-                      }));
-                  });
-                }
-              })
-              .catch(() => {});
-          }
-        }, 900);
-        void appsHydrateTimer;
+        // Installed-app discovery is coalesced with the Notifications tab scanner.
+        // It stays off the startup critical path and never blocks the first render.
+        if (isNativeAndroid() && bridge?.getInstalledApps) {
+          void scanInstalledApps(false)
+            .then((installedRes) => {
+              if (installedRes?.apps && installedRes.apps.length > 0) {
+                setApps((prevApps) => {
+                  const prevSel = new Map(prevApps.map((a) => [a.packageName, a.selected]));
+                  return installedRes.apps
+                    .filter((a) => a.installed !== false)
+                    .map((a) => ({
+                      ...a,
+                      installed: true,
+                      selected: prevSel.has(a.packageName)
+                        ? Boolean(prevSel.get(a.packageName))
+                        : Boolean(a.selected),
+                    }));
+                });
+              }
+            })
+            .catch(() => {});
+        }
       } catch {
         // Never crash app startup if permission APIs fail or return denied
       }
@@ -1654,10 +1721,93 @@ export default function App() {
         setIsScreenLocked(locked);
 
         if (locked) {
+          const lockSettings = settingsRef.current;
+          const speakLockScreenReply = (reply: string) => {
+            nativeUpdateFloatingBubbleState('speaking', reply.slice(0, 78), sessionId);
+            speakVietnamese(reply, {
+              volume: lockSettings.assistantVolume,
+              persona: lockSettings.voicePersona,
+              enabled: true,
+              interrupt: true,
+              channel: 'assistant',
+              onEnd: () => nativeUpdateFloatingBubbleState('idle', '', sessionId),
+            });
+          };
+
+          // Reading notifications is a local read-only action. Permit it on the
+          // lock screen only when Android confirms Notification Listener access.
+          // Do this before the generic sensitive-business-command refusal below.
+          const lockScreenIntent = detectLocalIntent(cmd, []);
+          if (lockScreenIntent?.kind === 'read_today_notifications') {
+            if (!lockSettings.assistantEnabled) {
+              speakLockScreenReply(
+                'Em chưa thể thực hiện yêu cầu này trên màn hình khóa vì trợ lý đang tắt. Anh mở khóa và bật trợ lý giúp em nhé.'
+              );
+              return;
+            }
+            const permissionCheck = bridge.getPermissionStatuses?.();
+            if (!permissionCheck || typeof (permissionCheck as Promise<unknown>).then !== 'function') {
+              speakLockScreenReply(
+                'Em chưa thể thực hiện yêu cầu này trên màn hình khóa vì ứng dụng chưa kiểm tra được quyền Truy cập thông báo. Anh mở khóa và thử lại giúp em nhé.'
+              );
+              return;
+            }
+            void (async () => {
+              try {
+                const permissionStatus = await permissionCheck;
+                if (!permissionStatus?.notificationListener) {
+                  speakLockScreenReply(
+                    'Em chưa thể thực hiện yêu cầu này trên màn hình khóa vì Vĩ Lương chưa được cấp quyền Truy cập thông báo. Anh mở khóa và cấp quyền này giúp em nhé.'
+                  );
+                  return;
+                }
+
+                // NotificationReaderService persists recent notices natively while the
+                // WebView is backgrounded. Hydrate that cache before routing the voice
+                // command, otherwise a cold/locked WebView may only read stale JS state.
+                const recent = await nativeGetRecentNativeNotifications();
+                const nativeItems: NotificationItem[] = recent
+                  .filter((item) => Boolean(item.packageName && item.message))
+                  .map((item) => {
+                    const timestampMs = Number(item.timestamp || item.postTime || Date.now());
+                    return {
+                      id: item.uniqueKey || `native-notif-${item.packageName}-${timestampMs}`,
+                      packageName: item.packageName,
+                      appName: item.appName || item.packageName,
+                      sender: item.sender || item.appName || 'Thông báo',
+                      message: item.message,
+                      timestamp: new Date(timestampMs).toISOString(),
+                      readAloud: false,
+                    };
+                  });
+                if (nativeItems.length > 0) {
+                  setNotifications((previous) => {
+                    const merged = new Map(previous.map((item) => [item.id, item]));
+                    for (const item of nativeItems) {
+                      if (!merged.has(item.id)) merged.set(item.id, item);
+                    }
+                    return [...merged.values()]
+                      .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime())
+                      .slice(0, 2000);
+                  });
+                }
+
+                setPendingAssistantCommand(cmd);
+                setActiveTab('assistant');
+                nativeUpdateFloatingBubbleState('thinking', 'Đang đọc thông báo...', sessionId);
+              } catch (error) {
+                console.error('[LOCK_SCREEN_NOTIFICATION_READ] permission/cache load failed', error);
+                speakLockScreenReply(
+                  'Em chưa thể thực hiện yêu cầu này trên màn hình khóa vì chưa lấy được danh sách thông báo. Anh mở khóa và thử lại giúp em nhé.'
+                );
+              }
+            })();
+            return;
+          }
+
           // Route the requested device controls and non-sending UI actions to the
           // existing assistant handler. Android keeps its own keyguard / consent
           // controls in place; this does not send SMS or place calls automatically.
-          const lockScreenIntent = detectLocalIntent(cmd, []);
           const canRunWhileLocked =
             lockScreenIntent?.kind === 'device_control' ||
             lockScreenIntent?.kind === 'open_app' ||
@@ -1677,26 +1827,14 @@ export default function App() {
           if (!isSensitiveBusinessQuery(cmd)) {
             const safeReply = getSafeLockScreenAnswer(cmd);
             if (safeReply) {
-              speakVietnamese(safeReply, {
-                volume: settings.assistantVolume,
-                persona: settings.voicePersona,
-                enabled: settings.assistantEnabled,
-                interrupt: true,
-                channel: 'assistant',
-              });
+              speakLockScreenReply(safeReply);
               return;
             }
           }
           const warn = isSensitiveBusinessQuery(cmd)
             ? 'Để xem đơn hàng, tin nhắn hoặc tiền bạc, anh mở khóa màn hình trước giúp em nhé.'
             : 'Để thực hiện thao tác này, anh mở khóa màn hình trước giúp em nhé.';
-          speakVietnamese(warn, {
-            volume: settings.assistantVolume,
-            persona: settings.voicePersona,
-            enabled: settings.assistantEnabled,
-            interrupt: true,
-            channel: 'assistant',
-          });
+          speakLockScreenReply(warn);
           return;
         }
 
@@ -3843,46 +3981,13 @@ export default function App() {
     <div
       className={`app-canvas theme-${settings.theme} h-[100dvh] lg:h-auto lg:min-h-[100dvh] flex flex-col overflow-hidden lg:overflow-visible lg:pb-10`}
     >
-      {/* Privacy Lock-Screen Scrim: completely shields business orders, customers, revenue & notifications while locked */}
+      {/* Privacy Lock-Screen Scrim: keep business data shielded; native round assistant bubble remains the only visible assistant control. */}
       {isScreenLocked && (
         <div
-          className="fixed inset-0 z-[60] bg-slate-950/95 backdrop-blur-2xl flex flex-col items-center justify-center p-6 text-center text-white"
-          aria-hidden="false"
-        >
-          <div className="app-card max-w-sm w-full p-6 bg-white/10 border border-white/30 space-y-4 shadow-2xl">
-            <div className="flex justify-center">
-              <Icon3D name="shield" size={48} />
-            </div>
-            <p className="text-base font-extrabold">Trợ lý Vĩ Lương · Chế độ Màn hình khóa</p>
-            <p className="text-xs text-white/80 leading-relaxed">
-              Dữ liệu đơn hàng, khách hàng và doanh thu đang được bảo vệ hoàn toàn cho tới khi anh mở khóa thiết bị.
-            </p>
-            <div className="flex flex-wrap gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => {
-                  setWakeTestRemainder(undefined);
-                  setWakeTestSignal((v) => v + 1);
-                }}
-                className="btn-glass-3d flex-1 min-h-[42px] px-3 text-xs font-extrabold cursor-pointer"
-              >
-                Gọi Trợ lý nhanh
-              </button>
-              <button
-                type="button"
-                onClick={async () => {
-                  const unlocked = await requestUnlockFromLockScreen();
-                  if (!unlocked && isNativeAndroid()) {
-                    getBridge()?.showLockScreenOverlay?.({ visible: false }).catch(() => {});
-                  }
-                }}
-                className="btn-glass-secondary flex-1 min-h-[42px] px-3 text-xs font-bold text-white border-white/45 cursor-pointer"
-              >
-                Mở khóa máy
-              </button>
-            </div>
-          </div>
-        </div>
+          className="fixed inset-0 z-[60] bg-slate-950/95 backdrop-blur-2xl"
+          aria-hidden="true"
+          role="presentation"
+        />
       )}
 
       {/* Top-Center Dynamic Island Weather Pill (never pushes layout down or covers controls) */}
@@ -3929,7 +4034,7 @@ export default function App() {
           </button>
 
           {/* Desktop 9-Tab 3D Icon Nav */}
-          <nav className="hidden lg:flex items-center gap-1 overflow-x-auto py-1">
+          <nav className="hidden lg:flex items-center gap-1 overflow-x-auto rounded-full border border-white/60 bg-white/15 px-2 py-1 backdrop-blur-xl shadow-lg">
             {tabs.map((tab) => {
               const active = activeTab === tab.id;
               const isCenterAssistant = tab.id === 'assistant';
@@ -4581,9 +4686,9 @@ export default function App() {
       {/* Mobile / Tablet 9-Tab Liquid Glass Bottom Bar — aligned horizontal baseline, 32px icons, 55px center circle +12px */}
       <nav
         ref={bottomNavRef}
-        style={{ position: 'fixed', left: 0, right: 0, bottom: 0 }}
+        style={{ position: 'fixed', left: '8px', right: '8px', bottom: 'max(6px, env(safe-area-inset-bottom))' }}
         aria-hidden={keyboardOffset > 100}
-        className={`lg:hidden z-40 min-h-[78px] bg-white/80 text-slate-900 backdrop-blur-2xl border-t border-white/85 rounded-t-[24px] shadow-[0_-8px_32px_rgba(79,70,229,0.16),inset_0_1.5px_1px_rgba(255,255,255,0.9)] px-[2px] pt-[5px] pb-[max(5px,env(safe-area-inset-bottom))] transition-transform duration-150 overflow-visible ${
+        className={`lg:hidden z-40 min-h-[78px] bg-white/82 text-slate-900 backdrop-blur-2xl border border-white/90 rounded-[27px] shadow-[0_-8px_32px_rgba(79,70,229,0.18),inset_0_1.5px_1px_rgba(255,255,255,0.95)] px-[2px] pt-[5px] pb-[max(5px,env(safe-area-inset-bottom))] transition-transform duration-150 overflow-visible ${
           keyboardOffset > 100 || (activeTab === 'web' && webNavHidden) ? 'translate-y-full pointer-events-none' : 'translate-y-0'
         }`}
       >

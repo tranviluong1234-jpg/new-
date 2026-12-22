@@ -284,6 +284,15 @@ public class MainActivity extends BridgeActivity {
                 if (isLocked && (!AiForegroundService.assistantMasterEnabled || !AiForegroundService.lockScreenAssistantEnabled)) {
                     setLockScreenOverlayActive(false);
                     ViLuongBridgePlugin.emitLockScreenWakeEvent(true, false, "", triggerSource);
+                    String reason = !AiForegroundService.assistantMasterEnabled
+                        ? "trợ lý đang tắt"
+                        : "tính năng trợ lý màn hình khóa đang tắt";
+                    AudioCoordinator.getInstance(this).enqueueAssistantSpeech(
+                        "Em chưa thể thực hiện yêu cầu này trên màn hình khóa vì " + reason
+                            + ". Anh mở khóa và bật lại tính năng trợ lý giúp em nhé.",
+                        true,
+                        null
+                    );
                     return;
                 }
 
@@ -326,7 +335,15 @@ public class MainActivity extends BridgeActivity {
                 setLockScreenOverlayActive(false);
                 ViLuongBridgePlugin.emitDeviceLockStateChanged(isLocked);
             }
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            android.util.Log.e("ViLuongMainActivity", "handleWakeIntent failed", e);
+            if (isKeyguardCurrentlyLocked()) {
+                AudioCoordinator.getInstance(this).enqueueAssistantSpeech(
+                    "Em chưa thể thực hiện yêu cầu này trên màn hình khóa do ứng dụng gặp lỗi khởi chạy. Anh mở khóa và thử lại giúp em nhé.",
+                    true,
+                    null
+                );
+            }
         }
     }
 
@@ -354,7 +371,15 @@ public class MainActivity extends BridgeActivity {
             }
             QuickAssistantTileService.requestTileSync(this);
             ViLuongBridgePlugin.emitAssistantBackgroundStateChanged(this, "activity_resume");
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            android.util.Log.e("ViLuongMainActivity", "Unable to start AiForegroundService on activity resume", e);
+            if (isKeyguardCurrentlyLocked()) {
+                AudioCoordinator.getInstance(this).enqueueAssistantSpeech(
+                    "Em chưa thể khởi động dịch vụ nghe trợ lý trên màn hình khóa. Anh mở khóa và thử gọi lại giúp em nhé.",
+                    true,
+                    null
+                );
+            }
         }
     }
 

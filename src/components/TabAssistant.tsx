@@ -1188,7 +1188,21 @@ export const TabAssistant: React.FC<TabAssistantProps> = ({
     sendOpts?: { source?: 'voice' | 'text' }
   ) => {
     const text = (overrideText ?? input).trim();
-    if (!text || loading || !settings.assistantEnabled) return;
+    if (!text || !settings.assistantEnabled) return;
+    if (loading) {
+      if (sendOpts?.source === 'voice') {
+        initiatedByVoiceRef.current = true;
+        const busyReply = 'Em đang xử lý yêu cầu trước đó. Anh đợi em hoàn tất rồi nói lại giúp em nhé.';
+        onAddMessage({
+          id: `msg-${Date.now()}-voice-busy`,
+          role: 'assistant',
+          text: busyReply,
+          timestamp: new Date().toISOString(),
+        });
+        speakAndGlow(busyReply, false);
+      }
+      return;
+    }
     const dedupeSig = stripAccentsLower(text);
     if (inFlightSendKeyRef.current === dedupeSig) return;
     inFlightSendKeyRef.current = dedupeSig;
@@ -1755,9 +1769,19 @@ export const TabAssistant: React.FC<TabAssistantProps> = ({
       }
 
       if (localIntent?.kind === 'read_today_notifications') {
-        const todayIso = new Date().toISOString().slice(0, 10);
+        // A spoken request to read notifications is itself an explicit request
+        // for audio output, even when the optional auto-read preference is off.
+        const shouldSpeakNotificationRead = settings.assistantReadAloud || initiatedByVoiceRef.current;
+        // Compare against the device's local calendar day (Vietnam is UTC+7); an
+        // ISO UTC date slice can incorrectly move late-night notices to yesterday.
+        const now = new Date();
+        const todayStartMs = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+        const tomorrowStartMs = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).getTime();
         const todayItems = [...notifications]
-          .filter((n) => n.timestamp.slice(0, 10) === todayIso)
+          .filter((n) => {
+            const timestampMs = new Date(n.timestamp).getTime();
+            return Number.isFinite(timestampMs) && timestampMs >= todayStartMs && timestampMs < tomorrowStartMs;
+          })
           .sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
 
         if (todayItems.length === 0) {
@@ -1768,7 +1792,7 @@ export const TabAssistant: React.FC<TabAssistantProps> = ({
             text: emptyMsg,
             timestamp: new Date().toISOString(),
           });
-          if (settings.assistantReadAloud) speakAndGlow(emptyMsg);
+          if (shouldSpeakNotificationRead) speakAndGlow(emptyMsg);
           return;
         }
 
@@ -1802,7 +1826,7 @@ export const TabAssistant: React.FC<TabAssistantProps> = ({
             totalBankIn,
           },
         });
-        if (settings.assistantReadAloud) speakAndGlow(fullSpeech);
+        if (shouldSpeakNotificationRead) speakAndGlow(fullSpeech);
         return;
       }
 

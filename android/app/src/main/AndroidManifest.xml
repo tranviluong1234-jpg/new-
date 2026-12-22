@@ -267,7 +267,7 @@
             </intent-filter>
         </service>
 
-        <!-- Offline Vietnamese lunar + weather home-screen widget (one provider, five glass styles) -->
+        <!-- Offline Vietnamese lunar + weather home-screen widget (one weather provider plus business and assistant providers, eight weather glass styles) -->
         <receiver
             android:name=".WeatherCalendarWidgetProvider"
             android:enabled="true"
@@ -277,6 +277,26 @@
             </intent-filter>
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/weather_calendar_widget_info" />
         </receiver>
+        <!-- Three independent Liquid Glass home-screen widgets: weather, business KPIs, and assistant tasks. -->
+        <receiver
+            android:name=".BusinessDashboardWidgetProvider"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_business_dashboard_info" />
+        </receiver>
+        <receiver
+            android:name=".AssistantTodayWidgetProvider"
+            android:enabled="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_assistant_today_info" />
+        </receiver>
+
         <receiver
             android:name=".WidgetActionReceiver"
             android:enabled="true"

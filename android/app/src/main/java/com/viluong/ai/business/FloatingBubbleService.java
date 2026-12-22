@@ -286,6 +286,13 @@ public class FloatingBubbleService extends Service {
                 cleanRem,
                 "Chạm để nói lệnh với Trợ lý Vĩ Lương"
             );
+            AudioCoordinator.getInstance(context).enqueueAssistantSpeech(
+                isLocked
+                    ? "Em chưa thể mở phiên nghe lệnh trên màn hình khóa. Anh chạm vào thông báo để mở trợ lý và nói lại giúp em nhé."
+                    : "Em chưa thể mở phiên nghe lệnh lúc này. Anh chạm vào thông báo để mở trợ lý giúp em nhé.",
+                true,
+                null
+            );
 
             AiForegroundService.syncWakePauseFromSavedState();
         }
@@ -758,22 +765,30 @@ public class FloatingBubbleService extends Service {
             checkSelfPermission(Manifest.permission.RECORD_AUDIO)
                 != PackageManager.PERMISSION_GRANTED
         ) {
-            applyVisualStateOnMain(
-                BubbleState.ERROR,
-                "Chưa cấp quyền micro"
-            );
-
-            scheduleAutoDismissOnMain(sessionId, ERROR_DISPLAY_MS);
+            if (currentSessionLocked) {
+                Log.e(TAG, "LOCK_SCREEN_MIC_PERMISSION_MISSING session=" + sessionId);
+                speakNativeBubbleReplyOnMain(
+                    sessionId,
+                    "Em chưa thể thực hiện yêu cầu này trên màn hình khóa vì chưa được cấp quyền microphone. Anh mở khóa và cấp quyền microphone cho Vĩ Lương giúp em nhé."
+                );
+            } else {
+                applyVisualStateOnMain(BubbleState.ERROR, "Chưa cấp quyền micro");
+                scheduleAutoDismissOnMain(sessionId, ERROR_DISPLAY_MS);
+            }
             return;
         }
 
         if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            applyVisualStateOnMain(
-                BubbleState.ERROR,
-                "Máy chưa có dịch vụ nhận giọng nói"
-            );
-
-            scheduleAutoDismissOnMain(sessionId, ERROR_DISPLAY_MS);
+            if (currentSessionLocked) {
+                Log.e(TAG, "LOCK_SCREEN_RECOGNIZER_UNAVAILABLE session=" + sessionId);
+                speakNativeBubbleReplyOnMain(
+                    sessionId,
+                    "Em chưa thể thực hiện yêu cầu này trên màn hình khóa vì điện thoại chưa có dịch vụ nhận dạng giọng nói. Anh mở khóa và kiểm tra dịch vụ giọng nói giúp em nhé."
+                );
+            } else {
+                applyVisualStateOnMain(BubbleState.ERROR, "Máy chưa có dịch vụ nhận giọng nói");
+                scheduleAutoDismissOnMain(sessionId, ERROR_DISPLAY_MS);
+            }
             return;
         }
 
@@ -881,7 +896,15 @@ public class FloatingBubbleService extends Service {
                             : raw;
 
                         if (command.isEmpty()) {
-                            finishAndHideSessionOnMain(sessionId, true);
+                            if (currentSessionLocked) {
+                                Log.w(TAG, "LOCK_SCREEN_EMPTY_TRANSCRIPT: session=" + sessionId);
+                                speakNativeBubbleReplyOnMain(
+                                    sessionId,
+                                    "Em chưa thể thực hiện yêu cầu này trên màn hình khóa vì chưa nhận rõ nội dung lệnh. Anh nói lại giúp em nhé."
+                                );
+                            } else {
+                                finishAndHideSessionOnMain(sessionId, true);
+                            }
                             return;
                         }
 
@@ -913,26 +936,36 @@ public class FloatingBubbleService extends Service {
                             orbView.setAudioLevel(0f);
                         }
 
-                        if (
-                            errorCode == SpeechRecognizer.ERROR_NO_MATCH
-                                || errorCode == SpeechRecognizer.ERROR_SPEECH_TIMEOUT
-                        ) {
+                        String errMsg = mapSpeechErrorToVietnamese(errorCode);
+                        Log.e(TAG, "[VL_LOCK_VOICE_DIAG] speech_recognition_error session="
+                            + sessionId + " locked=" + currentSessionLocked + " code=" + errorCode
+                            + " message=" + errMsg);
+
+                        if (currentSessionLocked) {
+                            String lockReply;
+                            if (errorCode == SpeechRecognizer.ERROR_NO_MATCH
+                                || errorCode == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
+                                lockReply = "Em chưa thể thực hiện yêu cầu này trên màn hình khóa vì chưa nghe rõ nội dung lệnh. Anh nói lại giúp em nhé.";
+                            } else if (errorCode == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
+                                lockReply = "Em chưa thể thực hiện yêu cầu này trên màn hình khóa vì chưa được cấp quyền microphone. Anh mở khóa và cấp quyền microphone cho Vĩ Lương giúp em nhé.";
+                            } else if (errorCode == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) {
+                                lockReply = "Em chưa thể thực hiện yêu cầu này trên màn hình khóa vì microphone đang được tác vụ khác sử dụng. Anh đợi một chút rồi gọi lại giúp em nhé.";
+                            } else {
+                                lockReply = "Em chưa thể thực hiện yêu cầu này trên màn hình khóa. "
+                                    + errMsg + " Anh mở khóa và thử lại giúp em nhé.";
+                            }
+                            speakNativeBubbleReplyOnMain(sessionId, lockReply);
+                            return;
+                        }
+
+                        if (errorCode == SpeechRecognizer.ERROR_NO_MATCH
+                            || errorCode == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
                             finishAndHideSessionOnMain(sessionId, true);
                             return;
                         }
 
-                        String errMsg =
-                            mapSpeechErrorToVietnamese(errorCode);
-
-                        applyVisualStateOnMain(
-                            BubbleState.ERROR,
-                            errMsg
-                        );
-
-                        scheduleAutoDismissOnMain(
-                            sessionId,
-                            ERROR_DISPLAY_MS
-                        );
+                        applyVisualStateOnMain(BubbleState.ERROR, errMsg);
+                        scheduleAutoDismissOnMain(sessionId, ERROR_DISPLAY_MS);
                     }
 
                     @Override

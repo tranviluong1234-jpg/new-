@@ -155,6 +155,9 @@ export interface AdaptiveVoiceDiagnosticsSnapshot {
   wakeAudioRecordActive?: boolean;
   wakeLoopMonitoring?: boolean;
   wakeListeningActuallyReady?: boolean;
+  nativeTtsReady?: boolean;
+  nativeTtsSpeaking?: boolean;
+  lastTtsError?: string;
   offlineKwsDiagnostics?: {
     available?: boolean;
     engineDetail?: string;
@@ -175,6 +178,8 @@ export interface ViLuongBridgePlugin {
   getWeatherWidgetStyle?: () => Promise<{ ok: boolean; style?: number }>;
   setWeatherWidgetStyle?: (options: { style: number }) => Promise<{ ok: boolean; style?: number; widgetCount?: number }>;
   syncWeatherWidgetReminder?: (options: { text: string }) => Promise<{ ok: boolean }>;
+  syncHomeScreenWidgetData?: (options: { snapshot: Record<string, unknown> }) => Promise<{ ok: boolean; updatedWidgets?: number; error?: string }>;
+  requestPinHomeWidget?: (options: { widgetType: 'weather' | 'business' | 'assistant' }) => Promise<{ supported: boolean; requested: boolean; error?: string }>;
   requestNotificationAccess: () => Promise<{ granted: boolean; opened?: boolean }>;
   isNotificationAccessEnabled: () => Promise<{ enabled: boolean }>;
   requestPostNotificationsPermission: () => Promise<{ granted: boolean }>;

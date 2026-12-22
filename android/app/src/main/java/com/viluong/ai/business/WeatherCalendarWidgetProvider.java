@@ -25,7 +25,7 @@ import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.Locale;
 
-/** One configurable home-screen widget provider; the in-app selector chooses among five glass skins. */
+/** One configurable weather/calendar widget provider; the in-app selector chooses among eight glass skins. */
 public class WeatherCalendarWidgetProvider extends AppWidgetProvider {
     public static final String ACTION_MIC = "com.viluong.ai.business.WIDGET_MIC";
     public static final String ACTION_NEXT_STYLE = "com.viluong.ai.business.WIDGET_NEXT_STYLE";
@@ -48,10 +48,11 @@ public class WeatherCalendarWidgetProvider extends AppWidgetProvider {
         refreshWeatherAsync(context);
     }
 
-    public static void refreshAll(Context context) {
+    public static int refreshAll(Context context) {
         AppWidgetManager manager=AppWidgetManager.getInstance(context);
         int[] ids=manager.getAppWidgetIds(new ComponentName(context,WeatherCalendarWidgetProvider.class));
         refreshAll(context,manager,ids);
+        return ids == null ? 0 : ids.length;
     }
 
     /** Persist the selected glass skin and notify Android's widget host immediately. */
@@ -70,6 +71,7 @@ public class WeatherCalendarWidgetProvider extends AppWidgetProvider {
     }
 
     private static void refreshAll(Context c, AppWidgetManager manager, int[] ids) {
+        if (ids == null || ids.length == 0) return;
         LocalDate date=LocalDate.now(ZoneId.of("Asia/Ho_Chi_Minh"));
         int[] lunar=VietnameseLunarCalendar.fromSolar(date);
         String holiday=VietnameseLunarCalendar.holidayLabel(date,lunar[0],lunar[1]);
@@ -83,16 +85,22 @@ public class WeatherCalendarWidgetProvider extends AppWidgetProvider {
         String solar=dow+", "+date.format(DateTimeFormatter.ofPattern("dd/MM"))+" · Âm lịch Việt Nam · offline";
         String lunarText="✿ Âm lịch & ngày lễ Việt Nam · ÂL "+lunar[0]+"/"+lunar[1]+(lunar[3]==1?" nhuận":"")+(holiday.isEmpty()?"":" · "+holiday);
         SharedPreferences p=c.getSharedPreferences(PREFS,Context.MODE_PRIVATE);
+        JSONObject appSnapshot = HomeScreenWidgetDataStore.read(c);
         String weather=p.getString(KEY_WEATHER,"Chạm để cập nhật thời tiết");
+        String appWeather = appSnapshot.optString("weatherText", "").trim();
+        if (!appWeather.isEmpty()) weather = appWeather;
+        String weatherLocation = appSnapshot.optString("weatherCity", "Vị trí chưa cập nhật");
         String reminder=p.getString("reminder","Nhắc nợ · Lịch giao hàng");
         int style=p.getInt(KEY_STYLE,0);
         for(int id:ids){
-            int[] layouts={R.layout.widget_lunar_weather,R.layout.widget_weather_calendar_split,R.layout.widget_weather_calendar_hero,R.layout.widget_weather_calendar_clear,R.layout.widget_weather_calendar_horizon,R.layout.widget_weather_calendar_clear,R.layout.widget_weather_calendar_clear,R.layout.widget_weather_calendar_clear};
-            RemoteViews v=new RemoteViews(c.getPackageName(),layouts[Math.floorMod(style,8)]);
+            // Keep the eight selectable glass skins, but use one consistent three-column
+            // layout matching the requested time / weather / microphone card.
+            RemoteViews v=new RemoteViews(c.getPackageName(),R.layout.widget_home_weather);
             v.setTextViewText(R.id.widget_time,java.time.LocalTime.now(ZoneId.of("Asia/Ho_Chi_Minh")).format(DateTimeFormatter.ofPattern("HH:mm")));
             v.setTextViewText(R.id.widget_solar,solar);
             v.setTextViewText(R.id.widget_lunar,lunarText);
             v.setTextViewText(R.id.widget_weather,compactWeatherLabel(weather));
+            v.setTextViewText(R.id.widget_weather_location,weatherLocation);
             String lowerWeather=weather.toLowerCase(new Locale("vi","VN"));
             int hour=java.time.LocalTime.now(ZoneId.of("Asia/Ho_Chi_Minh")).getHour();
             int weatherIcon;
@@ -118,8 +126,17 @@ public class WeatherCalendarWidgetProvider extends AppWidgetProvider {
                 v.setTextColor(R.id.widget_solar,muted);
                 v.setTextColor(R.id.widget_lunar,0xFF475569);
                 v.setTextColor(R.id.widget_weather,ink);
+                v.setTextColor(R.id.widget_weather_location,muted);
                 v.setTextColor(R.id.widget_reminder,ink);
                 v.setTextColor(R.id.widget_style,muted);
+            } else {
+                v.setTextColor(R.id.widget_time,0xFFFFFFFF);
+                v.setTextColor(R.id.widget_solar,0xFFF8FAFC);
+                v.setTextColor(R.id.widget_lunar,0xFFFFF1B8);
+                v.setTextColor(R.id.widget_weather,0xFFFFFFFF);
+                v.setTextColor(R.id.widget_weather_location,0xFFE2E8F0);
+                v.setTextColor(R.id.widget_reminder,0xFFFFFFFF);
+                v.setTextColor(R.id.widget_style,0xFFF8FAFC);
             }
             Intent mic=new Intent(c,WidgetActionReceiver.class).setAction(ACTION_MIC);
             v.setOnClickPendingIntent(R.id.widget_mic,PendingIntent.getBroadcast(c,4100+id,mic,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE));

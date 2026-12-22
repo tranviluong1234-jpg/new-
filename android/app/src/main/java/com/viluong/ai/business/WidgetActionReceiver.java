@@ -10,13 +10,13 @@ public class WidgetActionReceiver extends BroadcastReceiver {
     @Override public void onReceive(Context context, Intent intent) {
         String action=intent==null?"":intent.getAction();
         if(Intent.ACTION_DATE_CHANGED.equals(action) || Intent.ACTION_TIME_CHANGED.equals(action) || Intent.ACTION_TIMEZONE_CHANGED.equals(action)) {
-            WeatherCalendarWidgetProvider.refreshAll(context);
+            HomeScreenWidgetDataStore.refreshAll(context);
             return;
         }
         if(Intent.ACTION_USER_PRESENT.equals(action)) {
             long now=SystemClock.elapsedRealtime();
             synchronized(WidgetActionReceiver.class){ if(now-lastUserPresent<5000) return; lastUserPresent=now; }
-            WeatherCalendarWidgetProvider.refreshAll(context);
+            HomeScreenWidgetDataStore.refreshAll(context);
             return;
         }
         if(WeatherCalendarWidgetProvider.ACTION_NEXT_STYLE.equals(action)) {

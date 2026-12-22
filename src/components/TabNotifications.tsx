@@ -24,6 +24,7 @@ import {
   type InstalledAppInfo,
 } from '../utils/capacitorBridge';
 import { dispatchActionTtsEvent } from '../utils/tts';
+import { clearInstalledAppsScanCache, scanInstalledApps } from '../services/installedAppsScanner';
 import { Icon3D, Icon3DName } from './Icon3D';
 import { LiquidCheckbox, LiquidToggle } from './LiquidControls';
 
@@ -147,6 +148,7 @@ export const TabNotifications: React.FC<TabNotificationsProps> = ({
   const closeAppPicker = useCallback(() => {
     // Invalidate any in-flight scan result so it cannot update a closed dialog.
     scanRequestRef.current += 1;
+    clearInstalledAppsScanCache();
     setPickerOpen(false);
     setScanningApps(false);
     setAppSearch('');
@@ -171,8 +173,7 @@ export const TabNotifications: React.FC<TabNotificationsProps> = ({
     if (!bridge?.getInstalledApps) return;
     reconciledNativeAppsRef.current = true;
 
-    void bridge
-      .getInstalledApps()
+    void scanInstalledApps(false)
       .then((res) => {
         if (Array.isArray(res?.apps) && res.apps.length > 0) {
           const prevSelectedMap = new Map(
@@ -434,7 +435,8 @@ export const TabNotifications: React.FC<TabNotificationsProps> = ({
       const res = await bridge.requestContactsAndSmsPermissions().catch(() => ({ granted: false }));
       grantedResult = Boolean(res?.granted);
     } else if (key === 'installedApps' && bridge) {
-      await bridge.getInstalledApps().catch(() => {});
+      // Android package enumeration is a separate, cancellable scanner action;
+      // a permission toggle must not start a long PackageManager scan.
       grantedResult = true;
     }
 
@@ -465,11 +467,11 @@ export const TabNotifications: React.FC<TabNotificationsProps> = ({
 
       let timeoutId = 0;
       const timeout = new Promise<never>((_, reject) => {
-        timeoutId = window.setTimeout(() => reject(new Error('Quét ứng dụng quá thời gian chờ (15 giây).')), 15000);
+        timeoutId = window.setTimeout(() => reject(new Error('Quét ứng dụng quá thời gian chờ (12 giây). Anh có thể đóng bảng và thử lại.')), 12000);
       });
       let res: Awaited<ReturnType<typeof bridge.getInstalledApps>>;
       try {
-        res = await Promise.race([bridge.getInstalledApps(), timeout]);
+        res = await Promise.race([scanInstalledApps(true), timeout]);
       } finally {
         window.clearTimeout(timeoutId);
       }
@@ -507,6 +509,9 @@ export const TabNotifications: React.FC<TabNotificationsProps> = ({
         setDraftApps(apps.filter((a) => a.installed));
       }
     } catch (error) {
+      if (error instanceof Error && error.message.includes('12 giây')) {
+        clearInstalledAppsScanCache();
+      }
       if (requestId !== scanRequestRef.current) return;
       setProfileScanNote(error instanceof Error ? `Không quét được ứng dụng: ${error.message}` : 'Không quét được ứng dụng trên thiết bị.');
       setDraftApps(apps.filter((a) => a.installed));
@@ -1106,9 +1111,11 @@ export const TabNotifications: React.FC<TabNotificationsProps> = ({
             </div>
 
             {scanningApps ? (
-              <div className="py-10 flex flex-col items-center justify-center gap-2.5 text-sm font-bold">
+              <div className="py-7 flex flex-col items-center justify-center gap-2.5 text-sm font-bold" aria-live="polite" aria-busy="true">
                 <Loader2 className="w-6 h-6 animate-spin text-blue-600" />
                 <span>Đang quét PackageManager trên thiết bị...</span>
+                <span className="text-[11px] font-medium app-text-muted">Việc quét chạy nền; bảng vẫn có thể đóng bất cứ lúc nào.</span>
+                <button type="button" onClick={closeAppPicker} className="btn-glass-secondary min-h-[38px] px-4 text-xs font-extrabold cursor-pointer">Đóng bảng ngay</button>
               </div>
             ) : (
               <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain space-y-2.5 pr-1">
@@ -1143,7 +1150,8 @@ export const TabNotifications: React.FC<TabNotificationsProps> = ({
               <button
                 type="button"
                 onClick={handleSaveApps}
-                className="btn-glass-3d min-h-[42px] px-5 text-xs font-bold cursor-pointer"
+                disabled={scanningApps}
+                className="btn-glass-3d min-h-[42px] px-5 text-xs font-bold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 Lưu danh sách
               </button>

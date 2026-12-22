@@ -8,6 +8,7 @@ import android.app.KeyguardManager;
 import android.app.NotificationManager;
 import android.app.SearchManager;
 import android.app.role.RoleManager;
+import android.appwidget.AppWidgetManager;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothSocket;
@@ -1462,7 +1463,7 @@ public class ViLuongBridgePlugin extends Plugin {
                 // PNG data-URLs at once can stall the WebView/UI even though PackageManager
                 // itself runs on BG_IO_EXECUTOR. The first batch gets real icons; the UI
                 // uses its category fallback for the remaining rows.
-                final int iconBudget = 48;
+                final int iconBudget = 32;
                 int iconCount = 0;
                 for (ApplicationInfo appInfo : sorted) {
                     try {
@@ -5172,6 +5173,61 @@ public class ViLuongBridgePlugin extends Plugin {
         ret.put("style", style);
         ret.put("widgetCount", widgetCount);
         call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void syncHomeScreenWidgetData(PluginCall call) {
+        try {
+            JSObject snapshot = call.getObject("snapshot");
+            if (snapshot == null) snapshot = new JSObject();
+            HomeScreenWidgetDataStore.save(getContext(), new JSONObject(snapshot.toString()));
+            int updated = HomeScreenWidgetDataStore.refreshAll(getContext());
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            ret.put("updatedWidgets", updated);
+            call.resolve(ret);
+        } catch (Exception error) {
+            JSObject ret = new JSObject();
+            ret.put("ok", false);
+            ret.put("error", error.getClass().getSimpleName());
+            call.resolve(ret);
+        }
+    }
+
+    @PluginMethod
+    public void requestPinHomeWidget(PluginCall call) {
+        String type = call.getString("widgetType", "weather");
+        Class<?> provider;
+        if ("business".equals(type)) provider = BusinessDashboardWidgetProvider.class;
+        else if ("assistant".equals(type)) provider = AssistantTodayWidgetProvider.class;
+        else if ("weather".equals(type)) provider = WeatherCalendarWidgetProvider.class;
+        else {
+            call.reject("Loại widget không hợp lệ.");
+            return;
+        }
+
+        JSObject ret = new JSObject();
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+            ret.put("supported", false);
+            ret.put("requested", false);
+            call.resolve(ret);
+            return;
+        }
+        try {
+            AppWidgetManager manager = AppWidgetManager.getInstance(getContext());
+            boolean supported = manager.isRequestPinAppWidgetSupported();
+            boolean requested = supported && manager.requestPinAppWidget(
+                new ComponentName(getContext(), provider), null, null
+            );
+            ret.put("supported", supported);
+            ret.put("requested", requested);
+            call.resolve(ret);
+        } catch (Exception error) {
+            ret.put("supported", false);
+            ret.put("requested", false);
+            ret.put("error", error.getClass().getSimpleName());
+            call.resolve(ret);
+        }
     }
 
     @PluginMethod

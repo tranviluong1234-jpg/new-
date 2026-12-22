@@ -8,6 +8,7 @@ import android.os.RemoteException;
 import android.speech.RecognitionListener;
 import android.speech.RecognitionService;
 import android.speech.SpeechRecognizer;
+import android.util.Log;
 
 /**
  * Lightweight RecognitionService declaration required by Android VoiceInteractionServiceInfo
@@ -17,10 +18,13 @@ import android.speech.SpeechRecognizer;
  * (Google / OEM Speech Engine) so there is zero self-binding recursion and zero duplicate mic holders.
  */
 public class ViLuongRecognitionService extends RecognitionService {
+    private static final String TAG = "ViLuongRecognition";
 
     @Override
     protected void onStartListening(Intent recognizerIntent, Callback listener) {
+        Log.i(TAG, "onStartListening received by system RecognitionService");
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            Log.e(TAG, "RecognitionService denied: RECORD_AUDIO permission missing");
             try {
                 listener.error(SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS);
             } catch (RemoteException ignored) {
@@ -105,11 +109,15 @@ public class ViLuongRecognitionService extends RecognitionService {
 
     @Override
     protected void onCancel(Callback listener) {
+        Log.i(TAG, "System recognition cancelled");
         AudioCoordinator.getInstance(this).stopCommandRecognition();
+        AiForegroundService.syncWakePauseFromSavedState();
     }
 
     @Override
     protected void onStopListening(Callback listener) {
+        Log.i(TAG, "System recognition stopListening requested");
         AudioCoordinator.getInstance(this).stopCommandRecognition();
+        AiForegroundService.syncWakePauseFromSavedState();
     }
 }
