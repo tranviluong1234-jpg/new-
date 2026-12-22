@@ -5154,23 +5154,11 @@ public class ViLuongBridgePlugin extends Plugin {
     }
 
     @PluginMethod
-    public void getWeatherWidgetStyle(PluginCall call) {
-        int style = getContext().getSharedPreferences("vl_weather_calendar_widget", Context.MODE_PRIVATE).getInt("style", 0);
-        JSObject ret = new JSObject();
-        ret.put("ok", true);
-        ret.put("style", Math.max(0, Math.min(7, style)));
-        call.resolve(ret);
-    }
-
-    @PluginMethod
     public void setWeatherWidgetStyle(PluginCall call) {
-        int style = Math.max(0, Math.min(7, call.getInt("style", 0)));
-        int widgetCount = WeatherCalendarWidgetProvider.setStyle(getContext(), style);
-        JSObject ret = new JSObject();
-        ret.put("ok", true);
-        ret.put("style", style);
-        ret.put("widgetCount", widgetCount);
-        call.resolve(ret);
+        int style = Math.max(0, Math.min(4, call.getInt("style", 0)));
+        getContext().getSharedPreferences("vl_weather_calendar_widget", Context.MODE_PRIVATE).edit().putInt("style", style).apply();
+        WeatherCalendarWidgetProvider.refreshAll(getContext());
+        JSObject ret = new JSObject(); ret.put("ok", true); ret.put("style", style); call.resolve(ret);
     }
 
     @PluginMethod
@@ -5181,6 +5169,34 @@ public class ViLuongBridgePlugin extends Plugin {
         getContext().getSharedPreferences("vl_weather_calendar_widget", Context.MODE_PRIVATE).edit().putString("reminder", text).apply();
         WeatherCalendarWidgetProvider.refreshAll(getContext());
         JSObject ret = new JSObject(); ret.put("ok", true); call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void syncDashboardWidgets(PluginCall call) {
+        int orderCount = Math.max(0, call.getInt("orderCount", 0));
+        long debtTotal = Math.max(0L, call.getLong("debtTotal", 0L));
+        int inventoryCount = Math.max(0, call.getInt("inventoryCount", 0));
+        int unreadNotifications = Math.max(0, call.getInt("unreadNotifications", 0));
+        int pendingActions = Math.max(0, call.getInt("pendingActions", 0));
+        int reminderCount = Math.max(0, call.getInt("reminderCount", 0));
+        String reminderText = call.getString("reminderText", "Chưa có việc cần nhắc");
+        if (reminderText == null || reminderText.trim().isEmpty()) reminderText = "Chưa có việc cần nhắc";
+        if (reminderText.length() > 80) reminderText = reminderText.substring(0, 77) + "…";
+        SharedPreferences prefs = getContext().getSharedPreferences("vl_dashboard_widgets", Context.MODE_PRIVATE);
+        prefs.edit()
+            .putInt("order_count", orderCount)
+            .putLong("debt_total", debtTotal)
+            .putInt("inventory_count", inventoryCount)
+            .putInt("unread_notifications", unreadNotifications)
+            .putInt("pending_actions", pendingActions)
+            .putInt("reminder_count", reminderCount)
+            .putString("reminder_text", reminderText)
+            .apply();
+        BusinessDashboardWidgetProvider.refreshAll(getContext());
+        SmartAssistantWidgetProvider.refreshAll(getContext());
+        JSObject ret = new JSObject();
+        ret.put("ok", true);
+        call.resolve(ret);
     }
 
     @PluginMethod

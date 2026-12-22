@@ -359,6 +359,7 @@ export default function App() {
     return {
       ...DEFAULT_SETTINGS,
       ...loaded,
+      theme: loaded.theme === 'white' || loaded.theme === 'silver' || loaded.theme === 'sky' ? loaded.theme : 'white',
       firebaseProjectId: normalizedProjectId,
       ownerName: normalizeVietnamesePersonName(loaded.ownerName || DEFAULT_SETTINGS.ownerName || ''),
       shopAddress: normalizeVietnameseAddress(loaded.shopAddress || DEFAULT_SETTINGS.shopAddress || ''),
@@ -3839,6 +3840,40 @@ export default function App() {
 
 
 
+  useEffect(() => {
+    if (!isNativeAndroid()) return;
+    const activeCustomers = new Set<string>();
+    customers.forEach((customer) => {
+      const phone = (customer.phone || '').replace(/\D/g, '');
+      const name = stripAccentsLower(customer.name || '');
+      if (phone) activeCustomers.add(`p:${phone}`);
+      if (name) activeCustomers.add(`n:${name}`);
+    });
+    const debtTotal = orders.reduce((sum, order) => {
+      const phone = (order.phone || '').replace(/\D/g, '');
+      const name = stripAccentsLower(order.customerName || '');
+      const isActiveCustomer = (phone && activeCustomers.has(`p:${phone}`)) || activeCustomers.has(`n:${name}`);
+      return isActiveCustomer ? sum + Math.max(0, Number(order.remainingAmount) || 0) : sum;
+    }, 0);
+    const nextReminder = [...calendarReminders]
+      .filter((item) => item.targetDateIso)
+      .sort((a, b) => a.targetDateIso.localeCompare(b.targetDateIso))[0];
+    const reminderText = nextReminder
+      ? `${nextReminder.title || nextReminder.type} · ${nextReminder.targetDateDisplay || ''}`
+      : 'Chưa có việc cần nhắc';
+    const widgetBridge = getBridge();
+    if (!widgetBridge?.syncDashboardWidgets) return;
+    void widgetBridge.syncDashboardWidgets({
+      orderCount: orders.length,
+      debtTotal: Math.round(debtTotal),
+      inventoryCount: inventory.reduce((sum, item) => sum + Math.max(0, Number(item.stock) || 0), 0),
+      unreadNotifications: notifications.filter((item) => !item.readAloud).length,
+      pendingActions: proactiveSuggestions.filter((item) => item.status === 'pending' || item.status === 'deferred').length,
+      reminderCount: calendarReminders.length,
+      reminderText,
+    }).catch(() => {});
+  }, [orders, customers, inventory, notifications, proactiveSuggestions, calendarReminders]);
+
   return (
     <div
       className={`app-canvas theme-${settings.theme} h-[100dvh] lg:h-auto lg:min-h-[100dvh] flex flex-col overflow-hidden lg:overflow-visible lg:pb-10`}
@@ -4583,7 +4618,7 @@ export default function App() {
         ref={bottomNavRef}
         style={{ position: 'fixed', left: 0, right: 0, bottom: 0 }}
         aria-hidden={keyboardOffset > 100}
-        className={`lg:hidden z-40 min-h-[78px] bg-white/80 text-slate-900 backdrop-blur-2xl border-t border-white/85 rounded-t-[24px] shadow-[0_-8px_32px_rgba(79,70,229,0.16),inset_0_1.5px_1px_rgba(255,255,255,0.9)] px-[2px] pt-[5px] pb-[max(5px,env(safe-area-inset-bottom))] transition-transform duration-150 overflow-visible ${
+        className={`lg:hidden z-40 min-h-[78px] vl-bottom-nav backdrop-blur-2xl rounded-t-[24px] shadow-[0_-8px_32px_rgba(79,70,229,0.16),inset_0_1.5px_1px_rgba(255,255,255,0.9)] px-[2px] pt-[5px] pb-[max(5px,env(safe-area-inset-bottom))] transition-transform duration-150 overflow-visible ${
           keyboardOffset > 100 || (activeTab === 'web' && webNavHidden) ? 'translate-y-full pointer-events-none' : 'translate-y-0'
         }`}
       >
@@ -4606,9 +4641,9 @@ export default function App() {
                   key={tab.id}
                   type="button"
                   onClick={() => handleSelectTab(tab.id)}
-                  className={`${flexWeightClass} min-w-0 h-[70px] relative flex flex-col items-center justify-start pt-[6px] gap-[3px] px-[2px] rounded-2xl cursor-pointer transition-all duration-300 ${
+                  className={`vl-bottom-tab ${flexWeightClass} min-w-0 h-[70px] relative flex flex-col items-center justify-start pt-[6px] gap-[3px] px-[2px] rounded-2xl cursor-pointer transition-all duration-300 ${
                     active
-                      ? 'bg-gradient-to-b from-purple-500/18 via-violet-500/12 to-fuchsia-400/18 border border-purple-400/75 shadow-[0_0_14px_rgba(126,34,206,0.34)]'
+                      ? 'vl-bottom-tab-active bg-gradient-to-b from-purple-500/18 via-violet-500/12 to-fuchsia-400/18 border border-purple-400/75 shadow-[0_0_14px_rgba(126,34,206,0.34)]'
                       : 'border border-transparent hover:bg-white/40'
                   }`}
                 >
@@ -4628,7 +4663,7 @@ export default function App() {
                     </span>
                   </span>
                   <span
-                    className={`text-[11px] leading-[1.06] tracking-[-0.03em] text-center whitespace-nowrap ${
+                    className={`vl-bottom-tab-label text-[11px] leading-[1.06] tracking-[-0.03em] text-center whitespace-nowrap ${
                       active
                         ? 'font-bold text-[#581c87]'
                         : 'font-semibold text-slate-800'
@@ -4645,9 +4680,9 @@ export default function App() {
                 key={tab.id}
                 type="button"
                 onClick={() => handleSelectTab(tab.id)}
-                className={`${flexWeightClass} min-w-0 h-[70px] flex flex-col items-center justify-start pt-[6px] gap-[3px] px-[2px] rounded-2xl cursor-pointer transition-all duration-300 ${
+                className={`vl-bottom-tab ${flexWeightClass} min-w-0 h-[70px] flex flex-col items-center justify-start pt-[6px] gap-[3px] px-[2px] rounded-2xl cursor-pointer transition-all duration-300 ${
                   active
-                    ? 'bg-gradient-to-b from-purple-500/20 via-violet-500/15 to-fuchsia-400/20 backdrop-blur-md border border-purple-400/80 shadow-[0_0_16px_rgba(126,34,206,0.42),inset_0_1px_1px_rgba(255,255,255,0.85)]'
+                    ? 'vl-bottom-tab-active bg-gradient-to-b from-purple-500/20 via-violet-500/15 to-fuchsia-400/20 backdrop-blur-md border border-purple-400/80 shadow-[0_0_16px_rgba(126,34,206,0.42),inset_0_1px_1px_rgba(255,255,255,0.85)]'
                     : 'border border-transparent hover:bg-white/40'
                 }`}
               >
@@ -4665,7 +4700,7 @@ export default function App() {
                   />
                 </span>
                 <span
-                  className={`text-[11px] tracking-[-0.035em] leading-[1.06] text-center whitespace-normal break-words max-w-full ${
+                  className={`vl-bottom-tab-label text-[11px] tracking-[-0.035em] leading-[1.06] text-center whitespace-normal break-words max-w-full ${
                     active
                       ? 'font-bold text-[#581c87]'
                       : 'font-semibold text-slate-800'

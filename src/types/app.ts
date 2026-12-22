@@ -9,7 +9,7 @@ export type TabId =
   | 'history'
   | 'settings';
 
-export type ThemeId = 'white' | 'silver' | 'cobalt' | 'sky' | 'liquid' | 'frosted';
+export type ThemeId = 'white' | 'silver' | 'sky' | 'cobalt' | 'liquid' | 'frosted';
 
 export type PaymentMethod = 'cash' | 'transfer';
 export type RemainingMethod = 'cash' | 'transfer' | 'cod';

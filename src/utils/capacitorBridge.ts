@@ -175,6 +175,7 @@ export interface ViLuongBridgePlugin {
   getWeatherWidgetStyle?: () => Promise<{ ok: boolean; style?: number }>;
   setWeatherWidgetStyle?: (options: { style: number }) => Promise<{ ok: boolean; style?: number; widgetCount?: number }>;
   syncWeatherWidgetReminder?: (options: { text: string }) => Promise<{ ok: boolean }>;
+  syncDashboardWidgets?: (options: { orderCount: number; debtTotal: number; inventoryCount: number; unreadNotifications: number; pendingActions: number; reminderCount: number; reminderText: string }) => Promise<{ ok: boolean }>;
   requestNotificationAccess: () => Promise<{ granted: boolean; opened?: boolean }>;
   isNotificationAccessEnabled: () => Promise<{ enabled: boolean }>;
   requestPostNotificationsPermission: () => Promise<{ granted: boolean }>;

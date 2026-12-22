@@ -9,20 +9,16 @@ const DESIGNS = [
   { name: 'Tâm điểm 3D', subtitle: 'Hero Center', cls: 'from-indigo-500/45 to-slate-950/90' },
   { name: 'Kính siêu trong', subtitle: 'Ultra Clear', cls: 'from-slate-400/20 to-slate-800/55' },
   { name: 'Chân trời đổi sắc', subtitle: 'Horizon 3D', cls: 'from-orange-400/45 to-purple-950/90' },
-  { name: 'Kính trắng', subtitle: 'White Glass', cls: 'from-white via-slate-100 to-blue-100 text-slate-800' },
-  { name: 'Kính bạc', subtitle: 'Silver Glass', cls: 'from-slate-200 via-slate-300 to-white text-slate-800' },
-  { name: 'Kính xanh trời', subtitle: 'Sky Glass', cls: 'from-sky-200 via-blue-200 to-violet-200 text-slate-800' },
 ];
 
 export const WeatherCalendarWidgetPicker: React.FC = () => {
   const [selected, setSelected] = useState(0);
-  const [notice, setNotice] = useState('Vuốt ngang để xem 8 mẫu kính 3D.');
+  const [notice, setNotice] = useState('Vuốt ngang để xem 5 mẫu kính 3D.');
   const touchX = useRef<number | null>(null);
   const today = useMemo(() => new Date(), []);
   const solar = today.toLocaleDateString('vi-VN', { weekday: 'short', day: '2-digit', month: '2-digit' });
   const lunar = 'Âm lịch Việt Nam · offline';
   const design = DESIGNS[selected];
-  const lightDesign = selected >= 5;
 
   useEffect(() => {
     let alive = true;
@@ -31,7 +27,7 @@ export const WeatherCalendarWidgetPicker: React.FC = () => {
       if (bridge?.getWeatherWidgetStyle) {
         void bridge.getWeatherWidgetStyle().then((result) => {
           if (alive && result?.ok && typeof result.style === 'number') {
-            setSelected(Math.max(0, Math.min(7, result.style)));
+            setSelected(Math.max(0, Math.min(4, result.style)));
           }
         }).catch(() => {});
       }
@@ -40,7 +36,7 @@ export const WeatherCalendarWidgetPicker: React.FC = () => {
   }, []);
 
   const choose = async (index: number) => {
-    const next = Math.max(0, Math.min(7, index));
+    const next = Math.max(0, Math.min(4, index));
     setSelected(next);
     if (isNativeAndroid()) {
       try {
@@ -57,11 +53,11 @@ export const WeatherCalendarWidgetPicker: React.FC = () => {
   return (
     <section className="rounded-[24px] border border-white/45 bg-white/25 backdrop-blur-2xl p-3 space-y-3">
       <div className="flex items-center justify-between gap-2">
-        <div><h3 className="text-sm font-extrabold">Widget Âm lịch & Thời tiết Việt Nam</h3><p className="text-[11px] app-text-muted">8 mẫu Liquid Glass · vuốt để chọn</p></div>
+        <div><h3 className="text-sm font-extrabold">Widget Âm lịch & Thời tiết Việt Nam</h3><p className="text-[11px] app-text-muted">5 mẫu Liquid Glass · vuốt để chọn</p></div>
         <span className="text-[10px] font-bold text-violet-600">{selected + 1}/5</span>
       </div>
       <div
-        className={`relative overflow-hidden rounded-[24px] border border-white/40 bg-gradient-to-br ${design.cls} p-4 ${lightDesign ? 'text-slate-800' : 'text-white'} shadow-xl min-h-[150px]`}
+        className={`relative overflow-hidden rounded-[24px] border border-white/40 bg-gradient-to-br ${design.cls} p-4 text-white shadow-xl min-h-[150px]`}
         onTouchStart={(e) => { touchX.current = e.touches[0]?.clientX ?? null; }}
         onTouchEnd={(e) => { if (touchX.current == null) return; const dx = e.changedTouches[0].clientX - touchX.current; if (Math.abs(dx) > 35) void choose(selected + (dx < 0 ? 1 : -1)); touchX.current = null; }}
       >
@@ -76,7 +72,7 @@ export const WeatherCalendarWidgetPicker: React.FC = () => {
         </div>
         <div className="relative mt-4 flex items-center justify-between gap-2 rounded-2xl border border-white/25 bg-white/15 px-3 py-2 backdrop-blur-xl">
           <span className="truncate text-[11px]">Nhắc nợ · Lịch giao hàng</span>
-          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-rose-300 via-red-600 to-red-950 ring-2 ring-rose-200 shadow-[0_0_14px_rgba(220,38,38,.65)]"><Mic className="h-4 w-4"/></span>
+          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-fuchsia-500 shadow-lg"><Mic className="h-4 w-4"/></span>
         </div>
         <div className="relative mt-2 text-[10px] font-semibold">{design.name} · {design.subtitle}</div>
       </div>

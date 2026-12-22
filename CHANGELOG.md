@@ -1,3 +1,10 @@
+## 2026-12-21 — Three Widgets & Three Liquid Glass Themes
+- Added 4×2 business dashboard and smart assistant Android home-screen widgets alongside the existing lunar/weather widget.
+- Synced order/debt/inventory and assistant notification/action/reminder summaries to native widgets; deleted customers are excluded from the debt total.
+- Applied Ruby red glass microphone controls across all three widgets using the existing assistant wake-session path.
+- Added White Glass, Silver Glass, and Sky Glass application themes for cards, inputs/price frames, settings and the nine-tab bottom dock.
+- Validation: Android XML and TSX syntax checks passed. Full TypeScript and Gradle builds remain unverified because dependencies/Gradle distribution could not be downloaded in this environment; see `WIDGETS_THEMES_ACTIONS_AUDIT_2026-12-21.md`.
+
 # Changelog
 
 ## 2026-12-20 — Native Music Background status

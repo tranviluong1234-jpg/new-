@@ -37,10 +37,7 @@ public class WeatherCalendarWidgetProvider extends AppWidgetProvider {
         "Tầng tách rời · Split Glass",
         "Tâm điểm 3D · Hero Center",
         "Kính siêu trong · Ultra Clear",
-        "Chân trời đổi sắc · Horizon 3D",
-        "Kính trắng · White Glass",
-        "Kính bạc · Silver Glass",
-        "Kính xanh trời · Sky Glass"
+        "Chân trời đổi sắc · Horizon 3D"
     };
 
     @Override public void onUpdate(Context context, AppWidgetManager manager, int[] ids) {
@@ -87,8 +84,8 @@ public class WeatherCalendarWidgetProvider extends AppWidgetProvider {
         String reminder=p.getString("reminder","Nhắc nợ · Lịch giao hàng");
         int style=p.getInt(KEY_STYLE,0);
         for(int id:ids){
-            int[] layouts={R.layout.widget_lunar_weather,R.layout.widget_weather_calendar_split,R.layout.widget_weather_calendar_hero,R.layout.widget_weather_calendar_clear,R.layout.widget_weather_calendar_horizon,R.layout.widget_weather_calendar_clear,R.layout.widget_weather_calendar_clear,R.layout.widget_weather_calendar_clear};
-            RemoteViews v=new RemoteViews(c.getPackageName(),layouts[Math.floorMod(style,8)]);
+            int[] layouts={R.layout.widget_lunar_weather,R.layout.widget_weather_calendar_split,R.layout.widget_weather_calendar_hero,R.layout.widget_weather_calendar_clear,R.layout.widget_weather_calendar_horizon};
+            RemoteViews v=new RemoteViews(c.getPackageName(),layouts[Math.floorMod(style,5)]);
             v.setTextViewText(R.id.widget_time,java.time.LocalTime.now(ZoneId.of("Asia/Ho_Chi_Minh")).format(DateTimeFormatter.ofPattern("HH:mm")));
             v.setTextViewText(R.id.widget_solar,solar);
             v.setTextViewText(R.id.widget_lunar,lunarText);
@@ -108,19 +105,10 @@ public class WeatherCalendarWidgetProvider extends AppWidgetProvider {
             v.setImageViewResource(R.id.widget_weather_icon,weatherIcon);
             v.setTextViewText(R.id.widget_reminder,reminder);
             v.setTextViewText(R.id.widget_style,STYLE_LABELS[Math.floorMod(style,STYLE_LABELS.length)]);
-            int[] bgs={R.drawable.widget_glass_classic,R.drawable.widget_glass_split,R.drawable.widget_glass_hero,R.drawable.widget_glass_clear,R.drawable.widget_glass_horizon,R.drawable.widget_glass_white,R.drawable.widget_glass_silver,R.drawable.widget_glass_sky};
-            int background=bgs[Math.floorMod(style,8)];
+            int[] bgs={R.drawable.widget_glass_classic,R.drawable.widget_glass_split,R.drawable.widget_glass_hero,R.drawable.widget_glass_clear,R.drawable.widget_glass_horizon};
+            int background=bgs[Math.floorMod(style,5)];
             if(style==4){background=hour<11?R.drawable.widget_glass_horizon_morning:(hour<18?R.drawable.widget_glass_horizon_evening:R.drawable.widget_glass_horizon_night); if(!holiday.isEmpty()) background=R.drawable.widget_glass_horizon_evening;}
             v.setInt(R.id.widget_root,"setBackgroundResource",background);
-            if(style>=5){
-                int ink=0xFF1E293B, muted=0xFF334155;
-                v.setTextColor(R.id.widget_time,ink);
-                v.setTextColor(R.id.widget_solar,muted);
-                v.setTextColor(R.id.widget_lunar,0xFF475569);
-                v.setTextColor(R.id.widget_weather,ink);
-                v.setTextColor(R.id.widget_reminder,ink);
-                v.setTextColor(R.id.widget_style,muted);
-            }
             Intent mic=new Intent(c,WidgetActionReceiver.class).setAction(ACTION_MIC);
             v.setOnClickPendingIntent(R.id.widget_mic,PendingIntent.getBroadcast(c,4100+id,mic,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE));
             Intent next=new Intent(c,WidgetActionReceiver.class).setAction(ACTION_NEXT_STYLE);
