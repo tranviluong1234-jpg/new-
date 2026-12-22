@@ -23,4 +23,10 @@
     <string name="vl_fallback_firebase_app_id">1:540206566071:web:b9b261373f8b358f0bdb32</string>
     <string name="vl_fallback_firebase_project_id">viluongbusiness-40c7f</string>
 
+
+    <!-- Home screen widgets -->
+    <string name="widget_business_dashboard_description">Widget tổng quan kinh doanh Vĩ Lương</string>
+    <string name="widget_smart_assistant_description">Widget trợ lý thông minh Vĩ Lương</string>
+    <string name="widget_weather_calendar_description">Widget thời tiết, lịch tháng và âm lịch Vĩ Lương</string>
+
 </resources>
