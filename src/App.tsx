@@ -3994,7 +3994,7 @@ export default function App() {
       {isScreenLocked && (
         <section className="vl-lock-screen-ui" role="status" aria-live="polite" aria-label="Trợ lý AI trên màn hình khóa">
           <div className="vl-lock-screen-topline">
-            <div className="vl-lock-screen-brand"><Icon3D name="sparkle" size={30} /> <span>VĨ LƯƠNG BUSINESS</span></div>
+            <div className="vl-lock-screen-brand"><Icon3D name="sparkle" size={28} /> <span>VĨ LƯƠNG BUSINESS</span></div>
             <span className="vl-lock-screen-secure"><span className="vl-lock-screen-secure-dot" /> MÀN HÌNH KHÓA</span>
           </div>
           <div className="vl-lock-screen-center">
