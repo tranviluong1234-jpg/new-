@@ -5242,9 +5242,9 @@ public class ViLuongBridgePlugin extends Plugin {
 
     @PluginMethod
     public void setSystemBarAppearance(PluginCall call) {
-        String statusBarColor = call.getString("statusBarColor", "#EDE9FE");
-        String navigationBarColor = call.getString("navigationBarColor", "#F0F9FF");
-        boolean darkIcons = Boolean.TRUE.equals(call.getBoolean("darkIcons", true));
+        String statusBarColor = call.getString("statusBarColor", "#05082D");
+        String navigationBarColor = call.getString("navigationBarColor", "#05082D");
+        boolean darkIcons = Boolean.TRUE.equals(call.getBoolean("darkIcons", false));
         Activity act = getActivity();
         if (act instanceof MainActivity) {
             ((MainActivity) act).applySystemBarAppearance(

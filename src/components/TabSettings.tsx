@@ -1065,7 +1065,7 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
     { id: 'white', name: 'White Glass', desc: 'Kính trắng sáng, phản quang cao', preview: 'bg-gradient-to-br from-white via-slate-50 to-blue-100 border-white' },
     { id: 'silver', name: 'Silver Glass', desc: 'Kính bạc kim loại, ánh xám inox', preview: 'bg-gradient-to-br from-slate-200 via-slate-100 to-white border-white' },
     { id: 'sky', name: 'Sky Glass', desc: 'Kính xanh da trời, chuyển sắc xanh tím', preview: 'bg-gradient-to-br from-violet-200 to-sky-200 border-white' },
-    { id: 'liquid', name: 'Liquid Glass 3D', desc: 'Kính lỏng thủy tinh mặc định', preview: 'bg-gradient-to-br from-purple-200 via-sky-100 to-white border-white' },
+    { id: 'liquid', name: 'Liquid Glass 3D', desc: 'Sapphire xanh đêm · aurora tím cyan · viền kính 3D', preview: 'bg-gradient-to-br from-[#061044] via-[#1643a7] to-[#6b24a8] border-sky-300' },
     { id: 'cobalt', name: 'Kính Xanh Đêm', desc: 'Tối sang trọng, dịu mắt', preview: 'bg-gradient-to-br from-indigo-950 to-blue-900 border-blue-400' },
     { id: 'frosted', name: 'Viền Sáng Thủy Tinh', desc: 'Kính mờ phản quang tối', preview: 'bg-gradient-to-br from-slate-900 to-indigo-950 border-sky-300/70' },
   ];

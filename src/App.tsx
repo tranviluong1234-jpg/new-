@@ -454,6 +454,7 @@ export default function App() {
   const [weatherIslandDismissed, setWeatherIslandDismissed] = useState(false);
   const [speechBlockedDismissed, setSpeechBlockedDismissed] = useState(false);
   const [isScreenLocked, setIsScreenLocked] = useState(false);
+  const [lockScreenAssistantLine, setLockScreenAssistantLine] = useState('Đang sẵn sàng nghe lệnh');
 
   useEffect(() => {
     if (rainAlertMessage) setWeatherIslandDismissed(false);
@@ -1693,7 +1694,9 @@ export default function App() {
           !micPausedRef.current &&
           !pocketPausedRef.current &&
           (!locked || s.lockScreenAssistantEnabled !== false);
+        if (locked) setLockScreenAssistantLine('Trợ lý đang hoạt động — dữ liệu kinh doanh được bảo vệ');
         if (payload?.wakeWordDetected && allowWakeNow) {
+          if (locked) setLockScreenAssistantLine('Em nghe đây — anh hãy nói yêu cầu');
           if (!locked) handleSelectTab('assistant');
           const rem = typeof payload?.remainder === 'string' ? payload.remainder.trim() : '';
           setWakeTestRemainder(rem || undefined);
@@ -1721,8 +1724,10 @@ export default function App() {
         setIsScreenLocked(locked);
 
         if (locked) {
+          setLockScreenAssistantLine('Đang xử lý yêu cầu của anh…');
           const lockSettings = settingsRef.current;
           const speakLockScreenReply = (reply: string) => {
+            setLockScreenAssistantLine('Trợ lý đang phản hồi bằng giọng nói');
             nativeUpdateFloatingBubbleState('speaking', reply.slice(0, 78), sessionId);
             speakVietnamese(reply, {
               volume: lockSettings.assistantVolume,
@@ -1852,6 +1857,9 @@ export default function App() {
     bridge
       .addListener('floatingBubbleState', (payload) => {
         const st = String(payload?.state || '').toLowerCase();
+        if (st === 'thinking') setLockScreenAssistantLine('Đang xử lý yêu cầu của anh…');
+        else if (st === 'speaking') setLockScreenAssistantLine('Trợ lý đang phản hồi bằng giọng nói');
+        else if (st === 'idle') setLockScreenAssistantLine('Đang sẵn sàng nghe lệnh');
         if (st === 'overlay_permission_required') {
           showFloatingToast({
             severity: 'warning',
@@ -1892,6 +1900,7 @@ export default function App() {
       .addListener('deviceLockState', (payload) => {
         const locked = Boolean(payload?.isLocked || payload?.locked);
         setIsScreenLocked(locked);
+        if (!locked) setLockScreenAssistantLine('Đang sẵn sàng nghe lệnh');
       })
       .then((h) => {
         lockStateHandle = h;
@@ -3981,13 +3990,28 @@ export default function App() {
     <div
       className={`app-canvas theme-${settings.theme} h-[100dvh] lg:h-auto lg:min-h-[100dvh] flex flex-col overflow-hidden lg:overflow-visible lg:pb-10`}
     >
-      {/* Privacy Lock-Screen Scrim: keep business data shielded; native round assistant bubble remains the only visible assistant control. */}
+      {/* Safe lock-screen assistant surface: protect business data without leaving a blank black screen. */}
       {isScreenLocked && (
-        <div
-          className="fixed inset-0 z-[60] bg-slate-950/95 backdrop-blur-2xl"
-          aria-hidden="true"
-          role="presentation"
-        />
+        <section className="vl-lock-screen-ui" role="status" aria-live="polite" aria-label="Trợ lý AI trên màn hình khóa">
+          <div className="vl-lock-screen-topline">
+            <div className="vl-lock-screen-brand"><Icon3D name="sparkle" size={30} /> <span>VĨ LƯƠNG BUSINESS</span></div>
+            <span className="vl-lock-screen-secure"><span className="vl-lock-screen-secure-dot" /> MÀN HÌNH KHÓA</span>
+          </div>
+          <div className="vl-lock-screen-center">
+            <div className="vl-lock-screen-orb" aria-hidden="true">
+              <span className="vl-lock-screen-orb-inner"><Icon3D name="assistant" size={48} /></span>
+              <span className="vl-lock-screen-orbit vl-lock-screen-orbit-one" />
+              <span className="vl-lock-screen-orbit vl-lock-screen-orbit-two" />
+            </div>
+            <h1>Trợ lý AI Vĩ Lương Business</h1>
+            <p className="vl-lock-screen-subtitle">Xin nghe — anh cứ nói yêu cầu</p>
+            <div className="vl-lock-screen-status"><span className="vl-lock-screen-pulse" />{lockScreenAssistantLine}</div>
+          </div>
+          <div className="vl-lock-screen-foot">
+            <span>Dữ liệu đơn hàng và khách hàng đang được bảo vệ</span>
+            <span>Wake word: “OK trợ lý”</span>
+          </div>
+        </section>
       )}
 
       {/* Top-Center Dynamic Island Weather Pill (never pushes layout down or covers controls) */}

@@ -3,52 +3,64 @@
     android:id="@+id/widget_root"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:orientation="vertical"
-    android:padding="12dp"
+    android:orientation="horizontal"
+    android:paddingStart="13dp"
+    android:paddingEnd="13dp"
+    android:paddingTop="9dp"
+    android:paddingBottom="9dp"
     android:gravity="center_vertical"
-    android:background="@drawable/widget_theme_sky">
-    <TextView
-        android:id="@+id/widget_title"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:text="TRỢ LÝ THÔNG MINH"
-        android:textColor="#172033"
-        android:textSize="14sp"
-        android:textStyle="bold"
-        android:maxLines="1" />
-    <TextView
-        android:id="@+id/widget_subtitle"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="2dp"
-        android:text="Thông tin cần bạn xử lý"
-        android:textColor="#475569"
-        android:textSize="10sp"
-        android:maxLines="1" />
+    android:background="@drawable/widget_assistant_panel_bg"
+    android:clipChildren="false"
+    android:clipToPadding="false">
+
+    <ImageView
+        android:layout_width="78dp"
+        android:layout_height="86dp"
+        android:layout_marginEnd="10dp"
+        android:src="@drawable/widget_ic_smart_bell"
+        android:scaleType="fitCenter"
+        android:contentDescription="Chuông nhắc việc thông minh" />
+
     <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="0dp"
+        android:layout_width="0dp"
+        android:layout_height="match_parent"
         android:layout_weight="1"
-        android:layout_marginTop="8dp"
-        android:orientation="horizontal"
-        android:gravity="center_vertical">
-        <LinearLayout
-            android:layout_width="0dp"
-            android:layout_height="match_parent"
-            android:layout_weight="1"
-            android:orientation="vertical"
-            android:gravity="center_vertical">
-            <TextView android:id="@+id/widget_metric_1" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Thông báo mới: 0" android:textColor="#0F172A" android:textSize="13sp" android:textStyle="bold" android:maxLines="1" />
-            <TextView android:id="@+id/widget_metric_2" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="5dp" android:text="Việc cần xử lý: 0" android:textColor="#334155" android:textSize="12sp" android:maxLines="1" />
-            <TextView android:id="@+id/widget_metric_3" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="5dp" android:text="Nhắc việc: Chưa có" android:textColor="#334155" android:textSize="12sp" android:maxLines="1" />
-        </LinearLayout>
-        <ImageView
-            android:id="@+id/widget_mic"
-            android:layout_width="44dp"
-            android:layout_height="44dp"
-            android:padding="10dp"
-            android:background="@drawable/widget_mic_pill"
-            android:src="@drawable/widget_ic_mic"
-            android:contentDescription="Mở trợ lý giọng nói" />
+        android:gravity="center_vertical"
+        android:orientation="vertical">
+        <TextView
+            android:id="@+id/widget_title"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="TRỢ LÝ THÔNG MINH"
+            android:textColor="#101B45"
+            android:textSize="14sp"
+            android:textStyle="bold"
+            android:maxLines="1" />
+        <TextView
+            android:id="@+id/widget_subtitle"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="3dp"
+            android:paddingHorizontal="10dp"
+            android:paddingVertical="5dp"
+            android:background="@drawable/widget_reminder_glass"
+            android:text="✓  Việc cần xử lý hôm nay"
+            android:textColor="#1D4ED8"
+            android:textSize="11sp"
+            android:textStyle="bold"
+            android:maxLines="1" />
+        <TextView android:id="@+id/widget_metric_1" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="5dp" android:text="▣  Thông báo mới: 0" android:textColor="#172554" android:textSize="11sp" android:textStyle="bold" android:maxLines="1" />
+        <TextView android:id="@+id/widget_metric_2" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="3dp" android:text="◷  Việc cần xử lý: 0" android:textColor="#172554" android:textSize="11sp" android:textStyle="bold" android:maxLines="1" />
+        <TextView android:id="@+id/widget_metric_3" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="3dp" android:text="◷  Nhắc việc: Chưa có" android:textColor="#172554" android:textSize="11sp" android:textStyle="bold" android:maxLines="1" />
     </LinearLayout>
+
+    <ImageView
+        android:id="@+id/widget_mic"
+        android:layout_width="54dp"
+        android:layout_height="54dp"
+        android:layout_marginStart="9dp"
+        android:padding="13dp"
+        android:background="@drawable/widget_mic_pill"
+        android:src="@drawable/widget_ic_mic"
+        android:contentDescription="Mở trợ lý giọng nói" />
 </LinearLayout>

@@ -37,6 +37,21 @@ const MAX_ERROR_HISTORY = 50;
 let activeToast: FloatingToastPayload | null = null;
 const listeners = new Set<ToastListener>();
 const errorHistoryListeners = new Set<ErrorHistoryListener>();
+let closeFullscreenPlayerCallback: (() => void) | null = null;
+
+/** Register the active fullscreen player so blocking system dialogs can close it first. */
+export function registerFullscreenPlayerCloser(fn: () => void): () => void {
+  closeFullscreenPlayerCallback = fn;
+  return () => {
+    if (closeFullscreenPlayerCallback === fn) closeFullscreenPlayerCallback = null;
+  };
+}
+
+export function closeActiveFullscreenPlayer(): boolean {
+  if (!closeFullscreenPlayerCallback) return false;
+  try { closeFullscreenPlayerCallback(); return true; } catch { return false; }
+}
+
 let openDiagnosticsCallback: (() => void) | null = null;
 
 function loadStoredErrorHistory(): AppErrorHistoryEntry[] {

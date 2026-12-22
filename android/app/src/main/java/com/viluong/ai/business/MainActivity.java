@@ -37,8 +37,8 @@ public class MainActivity extends BridgeActivity {
     private static final String KEY_STATUS_BAR_COLOR = "status_bar_color";
     private static final String KEY_NAV_BAR_COLOR = "nav_bar_color";
     private static final String KEY_DARK_ICONS = "dark_icons";
-    private static final String DEFAULT_STATUS_BAR_HEX = "#EDE9FE";
-    private static final String DEFAULT_NAV_BAR_HEX = "#F0F9FF";
+    private static final String DEFAULT_STATUS_BAR_HEX = "#05082D";
+    private static final String DEFAULT_NAV_BAR_HEX = "#05082D";
 
     private Float originalVideoWindowBrightness = null;
 
@@ -222,7 +222,7 @@ public class MainActivity extends BridgeActivity {
             SharedPreferences prefs = getSharedPreferences(PREFS_SYSTEM_BARS, MODE_PRIVATE);
             String statusHex = prefs.getString(KEY_STATUS_BAR_COLOR, DEFAULT_STATUS_BAR_HEX);
             String navHex = prefs.getString(KEY_NAV_BAR_COLOR, DEFAULT_NAV_BAR_HEX);
-            boolean darkIcons = prefs.getBoolean(KEY_DARK_ICONS, true);
+            boolean darkIcons = prefs.getBoolean(KEY_DARK_ICONS, false);
             applySystemBarAppearance(statusHex, navHex, darkIcons, false);
         } catch (Exception ignored) {
         }

@@ -2020,9 +2020,9 @@ export function getSystemBarPaletteForTheme(theme?: string): {
     case 'liquid':
     default:
       return {
-        statusBarColor: '#EDE9FE',
-        navigationBarColor: '#F0F9FF',
-        darkIcons: true,
+        statusBarColor: '#05082D',
+        navigationBarColor: '#05082D',
+        darkIcons: false,
       };
   }
 }

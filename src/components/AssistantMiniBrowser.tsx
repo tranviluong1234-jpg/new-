@@ -36,7 +36,6 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
-import { lookupProductsPublic } from '../services/publicWebLookup';
 import { resolveApiUrl } from '../utils/aiDiagnostics';
 import { speakVietnamese, stopAllSpeech } from '../utils/tts';
 import {
@@ -55,7 +54,6 @@ import {
   describeActiveFilters,
   extractDomainFromUrl,
   extractYouTubeVideoId,
-  isInformationalWebQuery,
   formatCompactVnd,
   getSourceLabel,
   inferPackageForUrl,
@@ -158,7 +156,7 @@ interface WebViewAlertBanner {
 
 const MAX_OPEN_TABS = 6;
 
-function createEmptyTab(initialSource: BrowserSourceId = 'all'): BrowserTabState {
+function createEmptyTab(initialSource: BrowserSourceId = 'web'): BrowserTabState {
   const initialSnap: NavSnapshot = {
     source: initialSource,
     query: '',
@@ -191,6 +189,7 @@ function createEmptyTab(initialSource: BrowserSourceId = 'all'): BrowserTabState
 
 function isDirectWebViewSource(source: BrowserSourceId): boolean {
   return (
+    source === 'web' ||
     source === 'shopee' ||
     source === 'lazada' ||
     source === 'tiktok' ||
@@ -204,7 +203,7 @@ export const AssistantMiniBrowser = forwardRef<
   AssistantMiniBrowserHandle,
   AssistantMiniBrowserProps
 >(({ open, isTabActive = true, fullScreenMode = false, bottomNavHidden = false, onContentScroll, onClose, onStatusToast }, ref) => {
-  const [tabs, setTabs] = useState<BrowserTabState[]>(() => [createEmptyTab('all')]);
+  const [tabs, setTabs] = useState<BrowserTabState[]>(() => [createEmptyTab('web')]);
   const [activeTabId, setActiveTabId] = useState<string>(() => tabs[0].id);
   const [expanded, setExpanded] = useState(true);
   const [compactChrome, setCompactChrome] = useState(false);
@@ -392,57 +391,6 @@ export const AssistantMiniBrowser = forwardRef<
       const effectiveQ =
         apiSource === 'youtube' ? cleanQ : [cleanQ, filterSuffix].filter(Boolean).join(' ').trim();
 
-      const runKeylessPublicFallback = async (): Promise<boolean> => {
-        if (apiSource === 'youtube' || ctrl.signal.aborted) return false;
-        try {
-          const prodRes = await lookupProductsPublic(effectiveQ, {
-            minPrice: filters.minPrice,
-            maxPrice: filters.maxPrice,
-          });
-          if (ctrl.signal.aborted) return true;
-          const mappedWeb: RealWebSearchResult[] = [
-            ...prodRes.items.map((it) => ({
-              title: it.priceText ? `${it.title} — ${it.priceText}` : it.title,
-              url: it.url,
-              snippet: `${it.source}${it.priceText ? ` · Giá ${it.priceText}` : ''}`,
-              domain: extractDomainFromUrl(it.url),
-            })),
-            ...(prodRes.items.length === 0
-              ? prodRes.fallbackLinks.slice(0, 4).map((lnk) => ({
-                  title: lnk.store,
-                  url: lnk.url,
-                  snippet: 'Mở trang tìm kiếm công khai',
-                  domain: extractDomainFromUrl(lnk.url),
-                }))
-              : []),
-          ];
-          updateTab(tabId, (prev) => ({
-            ...prev,
-            loadingSearch: false,
-            searchError: null,
-            webStatus: mappedWeb.length > 0 ? 'live' : 'unavailable',
-            webSummary: prodRes.ttsSummary,
-            webNotice:
-              prodRes.items.length > 0
-                ? 'Đã tra cứu trực tiếp từ nguồn thương mại công khai (không cần API key).'
-                : 'Chưa trích xuất được danh sách trực tiếp — anh mở nhanh từng sàn bên dưới.',
-            webResults: mappedWeb,
-          }));
-          if (pendingAutoSpeakQueryRef.current) {
-            const targetQ = pendingAutoSpeakQueryRef.current;
-            pendingAutoSpeakQueryRef.current = null;
-            speakVietnamese(
-              prodRes.ttsSummary ||
-                `Đã mở tìm kiếm công khai cho ${targetQ}. Anh chọn sàn phù hợp bên dưới nhé.`,
-              { enabled: true, interrupt: true }
-            );
-          }
-          return true;
-        } catch {
-          return false;
-        }
-      };
-
       try {
         const endpoint = resolveApiUrl(
           `/api/browser/search?q=${encodeURIComponent(effectiveQ)}&source=${encodeURIComponent(
@@ -456,24 +404,9 @@ export const AssistantMiniBrowser = forwardRef<
         const data = (await resp.json()) as BrowserSearchApiResponse;
         if (ctrl.signal.aborted) return;
 
-        const needsPublicFallback =
-          apiSource !== 'youtube' &&
-          (data.webStatus === 'no_api_key' ||
-            data.webStatus === 'unavailable' ||
-            (data.webResults || []).length === 0);
-
-        if (needsPublicFallback) {
-          const handled = await runKeylessPublicFallback();
-          if (handled) {
-            if (apiSource !== 'web' && (data.youtubeResults || []).length > 0) {
-              updateTab(tabId, (prev) => ({
-                ...prev,
-                youtubeResults: data.youtubeResults || prev.youtubeResults,
-              }));
-            }
-            return;
-          }
-        }
+        // General Web results are rendered by the real Google page in WebView.
+        // This API aggregation path is retained for explicit 'all' comparisons,
+        // but it must never substitute marketplace product results.
 
         updateTab(tabId, (prev) => ({
           ...prev,
@@ -509,10 +442,7 @@ export const AssistantMiniBrowser = forwardRef<
       } catch (err) {
         if (ctrl.signal.aborted) return;
         const isAbort = err instanceof Error && err.name === 'AbortError';
-        if (!isAbort && apiSource !== 'youtube') {
-          const handled = await runKeylessPublicFallback();
-          if (handled) return;
-        }
+
         updateTab(tabId, (prev) => ({
           ...prev,
           loadingSearch: false,
@@ -602,11 +532,7 @@ export const AssistantMiniBrowser = forwardRef<
       }
 
       const defaultRoutedSource: BrowserSourceId =
-        tab.source === 'more' || tab.source === 'all'
-          ? isInformationalWebQuery(trimmed)
-            ? 'web'
-            : 'all'
-          : tab.source;
+        tab.source === 'more' || tab.source === 'all' ? 'web' : tab.source;
       const nextSource =
         opts?.source !== undefined ? opts.source : defaultRoutedSource;
       pendingAutoSpeakQueryRef.current = opts?.autoSpeak && trimmed ? trimmed : null;
@@ -908,10 +834,10 @@ export const AssistantMiniBrowser = forwardRef<
     setNativeAlert(null);
     setCompactChrome(false);
     const snap: NavSnapshot = {
-      source: 'all',
+      source: 'web',
       query: '',
       pageUrl: null,
-      pageTitle: 'Trang chủ',
+      pageTitle: 'Google',
       videoId: null,
       compareMode: false,
     };
@@ -934,7 +860,7 @@ export const AssistantMiniBrowser = forwardRef<
       });
       return;
     }
-    const created = createEmptyTab('all');
+    const created = createEmptyTab('web');
     setTabs((prev) => [...prev, created]);
     setActiveTabId(created.id);
     setShowHistory(false);
@@ -1161,7 +1087,7 @@ export const AssistantMiniBrowser = forwardRef<
         switch (action.type) {
           case 'search':
             runSearch(action.query, {
-              source: action.source || (isInformationalWebQuery(action.query) ? 'web' : 'all'),
+              source: action.source || 'web',
               filters: action.filters,
               autoSpeak: action.autoSpeak,
             });

@@ -526,17 +526,9 @@ export function buildPlatformSearchUrl(
     case 'all':
     default: {
       if (!query) return 'https://www.google.com';
-      const parts = [query];
-      if (filters.mallOnly) parts.push('chính hãng');
-      if (filters.minPrice && filters.maxPrice) {
-        parts.push(`từ ${formatCompactVnd(filters.minPrice)} đến ${formatCompactVnd(filters.maxPrice)}`);
-      } else if (filters.maxPrice) {
-        parts.push(`dưới ${formatCompactVnd(filters.maxPrice)}`);
-      } else if (filters.minPrice) {
-        parts.push(`trên ${formatCompactVnd(filters.minPrice)}`);
-      }
-      if (filters.sort === 'price_asc') parts.push('giá rẻ');
-      return `https://www.google.com/search?q=${encodeURIComponent(parts.join(' '))}`;
+      // General Web searches must preserve the exact user query. Commerce filters
+      // belong only to explicitly selected marketplace sources.
+      return `https://www.google.com/search?q=${encodeURIComponent(query)}`;
     }
   }
 }
@@ -1172,8 +1164,8 @@ export function parseAssistantBrowserAction(
     const query = cleanSearchQuery(cleanedText).replace(/^đọc\s+/i, '').trim();
     if (!query || query.length < 2) return null;
 
-    const informational = !mentionedSource && !mentionsShoppingOrWeb && isInformationalWebQuery(query);
-    const targetSource: BrowserSourceId = mentionedSource || (informational ? 'web' : 'all');
+    const informational = !mentionedSource && !mentionsShoppingOrWeb;
+    const targetSource: BrowserSourceId = mentionedSource || 'web';
     const sourceLabel = getSourceLabel(targetSource, customSources);
     const filterNotes = describeActiveFilters({
       sort: filters.sort || 'relevance',
