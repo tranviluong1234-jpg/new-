@@ -140,6 +140,7 @@ import { FilePrintModal } from './FilePrintModal';
 import { GoogleDriveSyncPanel } from './GoogleDriveSyncPanel';
 import { Icon3D } from './Icon3D';
 import { LiquidToggle } from './LiquidControls';
+import { WeatherCalendarWidgetPicker } from './WeatherCalendarWidgetPicker';
 
 interface AiProviderStatusItem {
   id: string;
@@ -1057,9 +1058,12 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
   };
 
   const themes: Array<{ id: ThemeId; name: string; desc: string; preview: string }> = [
-    { id: 'white', name: 'White Glass', desc: 'Trắng ngọc trai · kính sáng, chữ xanh đậm', preview: 'bg-gradient-to-br from-white via-slate-50 to-sky-50 border-white' },
-    { id: 'silver', name: 'Silver Glass', desc: 'Xám bạc · kính kim loại mờ', preview: 'bg-gradient-to-br from-slate-100 via-slate-200 to-slate-300 border-white' },
-    { id: 'sky', name: 'Sky Glass', desc: 'Xanh da trời nhạt · kính trong mát', preview: 'bg-gradient-to-br from-sky-100 via-sky-200 to-blue-100 border-white' },
+    { id: 'white', name: 'White Glass', desc: 'Kính trắng sáng, phản quang cao', preview: 'bg-gradient-to-br from-white via-slate-50 to-blue-100 border-white' },
+    { id: 'silver', name: 'Silver Glass', desc: 'Kính bạc kim loại, ánh xám inox', preview: 'bg-gradient-to-br from-slate-200 via-slate-100 to-white border-white' },
+    { id: 'sky', name: 'Sky Glass', desc: 'Kính xanh da trời, chuyển sắc xanh tím', preview: 'bg-gradient-to-br from-violet-200 to-sky-200 border-white' },
+    { id: 'liquid', name: 'Liquid Glass 3D', desc: 'Kính lỏng thủy tinh mặc định', preview: 'bg-gradient-to-br from-purple-200 via-sky-100 to-white border-white' },
+    { id: 'cobalt', name: 'Kính Xanh Đêm', desc: 'Tối sang trọng, dịu mắt', preview: 'bg-gradient-to-br from-indigo-950 to-blue-900 border-blue-400' },
+    { id: 'frosted', name: 'Viền Sáng Thủy Tinh', desc: 'Kính mờ phản quang tối', preview: 'bg-gradient-to-br from-slate-900 to-indigo-950 border-sky-300/70' },
   ];
 
   return (
@@ -3756,8 +3760,8 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
             <div className="flex items-center gap-3">
               <Icon3D name="palette" size={48} />
               <div>
-                <h2 className="text-base font-extrabold">Giao diện hiển thị (3 chủ đề Liquid Glass)</h2>
-                <p className="text-xs app-text-muted">Áp dụng cho khung nhập liệu, khung giá, Cài đặt và cả 9 tab.</p>
+                <h2 className="text-base font-extrabold">Giao diện hiển thị (6 chế độ Kính Lỏng)</h2>
+                <p className="text-xs app-text-muted">Chọn sắc độ thủy tinh theo ánh sáng môi trường</p>
               </div>
             </div>
 
@@ -3791,6 +3795,10 @@ export const TabSettings: React.FC<TabSettingsProps> = ({
                 );
               })}
             </div>
+          </div>
+
+          <div className="app-card p-5 space-y-3">
+            <WeatherCalendarWidgetPicker />
           </div>
 
           <div className="app-card p-5 space-y-3">

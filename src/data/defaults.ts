@@ -150,7 +150,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   autoBackupEnabled: true,
   autoBackupHour: 23,
   calendarWarrantySync: true,
-  theme: 'white',
+  theme: 'liquid',
   assistantEnabled: true,
   assistantReadAloud: true,
   notificationReadMode: 'selected',

@@ -31,40 +31,60 @@
   }
 }
 
-/* Three consistent Liquid Glass themes */
-.theme-white {
-  --app-bg: linear-gradient(135deg, #ffffff 0%, #f8fafc 52%, #eff6ff 100%);
-  --app-surface: rgba(255, 255, 255, 0.72);
-  --app-surface-muted: rgba(255, 255, 255, 0.58);
-  --app-input-bg: rgba(255, 255, 255, 0.88);
+/* Liquid Glass Primary & Theme Variations */
+.theme-liquid,
+.theme-white,
+.theme-sky {
+  --app-bg: linear-gradient(135deg, #ede9fe 0%, #dbeafe 42%, #f0f9ff 72%, #ffffff 100%);
+  --app-surface: rgba(255, 255, 255, 0.35);
+  --app-surface-muted: rgba(255, 255, 255, 0.28);
+  --app-input-bg: rgba(255, 255, 255, 0.55);
   --app-text: #0f172a;
-  --app-text-muted: #475569;
-  --app-border: rgba(255, 255, 255, 0.96);
-  --app-accent: #2563eb;
+  --app-text-muted: #334155;
+  --app-border: rgba(255, 255, 255, 0.65);
+  --app-accent: #7c3aed;
 }
-.theme-silver {
-  --app-bg: linear-gradient(135deg, #f1f5f9 0%, #e2e8f0 48%, #cbd5e1 100%);
-  --app-surface: rgba(255, 255, 255, 0.58);
-  --app-surface-muted: rgba(248, 250, 252, 0.54);
+
+.theme-white {
+  --app-bg: linear-gradient(135deg, #f8fafc 0%, #e2e8f0 42%, #ffffff 100%);
+  --app-surface: rgba(255, 255, 255, 0.62);
+  --app-surface-muted: rgba(255, 255, 255, 0.48);
   --app-input-bg: rgba(255, 255, 255, 0.78);
+  --app-border: rgba(255, 255, 255, 0.92);
+  --app-accent: #64748b;
+}
+
+.theme-silver {
+  --app-bg: linear-gradient(135deg, #cbd5e1 0%, #e2e8f0 42%, #f8fafc 76%, #94a3b8 100%);
+  --app-surface: rgba(255, 255, 255, 0.48);
+  --app-surface-muted: rgba(226, 232, 240, 0.42);
+  --app-input-bg: rgba(248, 250, 252, 0.72);
   --app-text: #1e293b;
   --app-text-muted: #475569;
-  --app-border: rgba(255, 255, 255, 0.88);
-  --app-accent: #475569;
+  --app-border: rgba(255, 255, 255, 0.82);
+  --app-accent: #64748b;
 }
+
 .theme-sky {
-  --app-bg: linear-gradient(135deg, #e0f2fe 0%, #bae6fd 48%, #eff6ff 100%);
-  --app-surface: rgba(255, 255, 255, 0.54);
-  --app-surface-muted: rgba(255, 255, 255, 0.42);
-  --app-input-bg: rgba(255, 255, 255, 0.76);
-  --app-text: #0c2d48;
-  --app-text-muted: #31556f;
-  --app-border: rgba(255, 255, 255, 0.9);
+  --app-bg: linear-gradient(135deg, #ddd6fe 0%, #bae6fd 50%, #f8fafc 100%);
+  --app-surface: rgba(255, 255, 255, 0.42);
+  --app-surface-muted: rgba(255, 255, 255, 0.3);
+  --app-input-bg: rgba(240, 249, 255, 0.68);
+  --app-border: rgba(255, 255, 255, 0.78);
   --app-accent: #0284c7;
 }
-/* Backward-compatible rendering for saved themes from older backups. */
-.theme-liquid { --app-bg: linear-gradient(135deg,#ede9fe 0%,#dbeafe 50%,#fff 100%); --app-surface:rgba(255,255,255,.42); --app-surface-muted:rgba(255,255,255,.3); --app-input-bg:rgba(255,255,255,.62); --app-text:#0f172a; --app-text-muted:#334155; --app-border:rgba(255,255,255,.7); --app-accent:#7c3aed; }
-.theme-cobalt, .theme-frosted { --app-bg:linear-gradient(135deg,#1e1b4b 0%,#172554 45%,#0f172a 100%); --app-surface:rgba(255,255,255,.14); --app-surface-muted:rgba(255,255,255,.09); --app-input-bg:rgba(255,255,255,.14); --app-text:#f8fafc; --app-text-muted:#cbd5e1; --app-border:rgba(255,255,255,.32); --app-accent:#a855f7; }
+
+.theme-cobalt,
+.theme-frosted {
+  --app-bg: linear-gradient(135deg, #1e1b4b 0%, #172554 45%, #0f172a 100%);
+  --app-surface: rgba(255, 255, 255, 0.14);
+  --app-surface-muted: rgba(255, 255, 255, 0.09);
+  --app-input-bg: rgba(255, 255, 255, 0.14);
+  --app-text: #f8fafc;
+  --app-text-muted: #cbd5e1;
+  --app-border: rgba(255, 255, 255, 0.32);
+  --app-accent: #a855f7;
+}
 
 @layer components {
   .app-canvas {
@@ -437,24 +457,3 @@
     page-break-inside: avoid !important;
   }
 }
-
-/* Theme-aware 9-tab Liquid Glass dock */
-.vl-bottom-nav {
-  background: var(--app-surface, rgba(255,255,255,.8));
-  color: var(--app-text, #172033);
-  border: 1px solid var(--app-border, rgba(255,255,255,.85));
-  border-bottom: 0;
-  box-shadow: 0 -8px 30px rgba(15,23,42,.10), inset 0 1px 1px rgba(255,255,255,.9);
-}
-.vl-bottom-tab { color: var(--app-text, #172033); }
-.vl-bottom-tab-active {
-  background: linear-gradient(135deg, color-mix(in srgb, var(--app-accent) 16%, transparent), color-mix(in srgb, var(--app-surface) 80%, transparent)) !important;
-  border-color: color-mix(in srgb, var(--app-accent) 38%, var(--app-border)) !important;
-  box-shadow: 0 0 14px color-mix(in srgb, var(--app-accent) 18%, transparent), inset 0 1px 1px rgba(255,255,255,.72) !important;
-}
-.vl-bottom-tab-label { color: var(--app-text, #172033) !important; }
-.theme-white .vl-bottom-tab-active { --app-accent: #2563eb; }
-.theme-silver .vl-bottom-tab-active { --app-accent: #64748b; }
-.theme-sky .vl-bottom-tab-active { --app-accent: #0284c7; }
-.theme-silver .vl-bottom-nav { box-shadow: 0 -8px 30px rgba(71,85,105,.12), inset 0 1px 1px rgba(255,255,255,.95); }
-.theme-sky .vl-bottom-nav { box-shadow: 0 -8px 30px rgba(2,132,199,.12), inset 0 1px 1px rgba(255,255,255,.95); }
